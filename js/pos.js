@@ -34,8 +34,7 @@ const MODAL_IDS = [
     "create_pos_js",
     "edit_pos_js",
     "delete_po_js",
-    "assign_ins_js",
-    "asing_user_js"
+    "assign_ins_js"
 ];
 
     
@@ -65,6 +64,12 @@ let last_saved_pos = "[]";
 // Tipo de inspección guardado en la base de datos para cada PO: { po_id: { id_ins_type, name_ins } }.
 // Se usa mientras la PO no tenga inspecciones en esta sesión (por ejemplo, después de F5).
 let pos_db_types = {};
+
+// Cantidad de cada PO ("Total" o "Parcial"), se elige al asignar la inspección: { po_id: "Total" }
+let pos_qty_types = {};
+
+// Particiones de las PO Parciales: { po_id: 3 }
+let pos_qty_parts = {};
 
 // Fecha elegida en el filtro de POs (null = todavía no se elige: usar la fecha en que se subió el Excel).
 let pos_date_filter = null;
@@ -243,6 +248,9 @@ async function load_excel(file) {
         // Excel nuevo: el filtro vuelve a la fecha en que se subió.
         pos_date_filter = null;
         pos_db_types = {};
+        pos_qty_types = {};
+        pos_qty_parts = {};
+        pos_qty_parts = {};
 
         // Registrar la fecha de carga de cada PO (filas de dos en dos).
         pos_dates = {};
@@ -1253,7 +1261,7 @@ function save_edit_pos(form) {
 
 
 // Abrir el modal Detalle de PO.
-function open_pos_dates(po_id) {
+async function open_pos_dates(po_id) {
 
     const record = get_pos_by_id(po_id);
 
@@ -1279,7 +1287,21 @@ function open_pos_dates(po_id) {
     document.getElementById("detail_date_assign").textContent =
         format_pos_date(assignment?.assigned_at);
 
+    // Inicio y fin: los guarda el inspector con Iniciar PO y Finalizar PO (inspección más reciente).
+    document.getElementById("detail_date_start").textContent = "—";
+    document.getElementById("detail_date_end").textContent = "—";
+
     open_form("dates_po_js");
+
+    await load_inspections_from_db();
+
+    const last_inspection = pos_inspections[po_id]?.at(-1);
+
+    document.getElementById("detail_date_start").textContent =
+        last_inspection?.started_at ? format_db_date_time(last_inspection.started_at) : "—";
+
+    document.getElementById("detail_date_end").textContent =
+        last_inspection?.finished_at ? format_db_date_time(last_inspection.finished_at) : "—";
 
     console.log("Detalle de PO con ID:", po_id);
 }
@@ -1317,23 +1339,6 @@ function open_assign_ins() {
     }
 
 
-    /* ==========================================
-       REVISAR QUE TODAS SE PUEDAN ASIGNAR
-    ========================================== */
-
-    // La inspección la realiza el usuario asignado a la PO.
-    const without_user = selected.filter(po_id => !pos_assignments[po_id]);
-
-    // Número de PO para los mensajes.
-    const po_numbers = list => list
-        .map(po_id => get_pos_by_id(po_id)?.quantities[1] ?? po_id)
-        .join(", ");
-
-    if (without_user.length > 0) {
-        alert(`Asigna un usuario antes de asignar la inspección a: ${po_numbers(without_user)}`);
-        return;
-    }
-
     // Si alguna ya tiene una inspección Pendiente, al guardar se reemplaza (por si se equivocaron).
 
 
@@ -1344,6 +1349,10 @@ function open_assign_ins() {
     // Abrir el modal con el formulario limpio.
     open_form("assign_ins_js", true);
 
+    // Inspectores para "Aplicar a las marcadas" (con la opción de quitarlo).
+    fill_select("bulk_qty_user", "Inspector", pos_users, "id_user", "name_user");
+    add_clear_option("bulk_qty_user", "— Quitar usuario —");
+
     // Llenar el select con todos los tipos de inspección.
     fill_select(
         "inspection_type",
@@ -1353,20 +1362,78 @@ function open_assign_ins() {
         "name_ins"
     );
 
+    // El tipo de arriba se aplica a las PO marcadas con "Aplicar" (cada fila muestra el suyo).
+    add_clear_option("inspection_type", "— Quitar inspección —");
+    document.getElementById("inspection_type").value = "";
+
     // Guardar los IDs para usarlos al guardar.
     document.getElementById("form_assign_ins").dataset.idsPo = JSON.stringify(selected);
 
     // Mostrar cuántas PO se seleccionaron.
     document.getElementById("inspection_po_count").textContent = selected.length;
 
-    // Mostrar cada PO como una etiqueta.
-    const list = document.getElementById("inspection_po_list");
-    list.innerHTML = "";
+    // "Aplicar a las marcadas" empieza vacío y todas las filas marcadas.
+    document.getElementById("select_all_qty").checked = true;
+    document.getElementById("select_all_qty").indeterminate = false;
+    document.getElementById("bulk_qty_type").value = "";
+    document.getElementById("bulk_qty_parts").value = "";
+    document.getElementById("bulk_qty_parts").disabled = true;
+
+    // Una fila por PO con su cantidad y particiones (las que ya tenía, al reasignar).
+    const body = document.getElementById("inspection_qty_body");
+    body.innerHTML = "";
 
     selected.forEach(function (po_id) {
-        const item = document.createElement("li");
-        item.textContent = get_pos_by_id(po_id)?.quantities[1] ?? po_id;
-        list.appendChild(item);
+
+        const tr = document.createElement("tr");
+        tr.dataset.idPo = po_id;
+
+        // Checkbox para "Aplicar a las marcadas" (marcado por defecto).
+        const td_check = document.createElement("td");
+        const check = document.createElement("input");
+        check.type = "checkbox";
+        check.className = "qty_row_check";
+        check.checked = true;
+        check.setAttribute("aria-label", "Marcar PO");
+        td_check.appendChild(check);
+        tr.appendChild(td_check);
+
+        // PO y cantidad fija de prendas (suma de XS a 4XL).
+        tr.appendChild(create_cell(get_pos_by_id(po_id)?.quantities[1] ?? po_id));
+        tr.appendChild(create_cell(get_pos_quantity(po_id).toLocaleString("es-MX")));
+
+        // Inspector como texto (el que ya tenía la PO, al reasignar); se cambia con "Aplicar a las marcadas".
+        const assignment = pos_assignments[po_id];
+        const td_user = create_cell(assignment?.name_user ?? "—");
+
+        td_user.className = "qty_row_user";
+        tr.dataset.idUser = assignment?.id_user ?? "";
+        tr.dataset.userName = assignment?.name_user ?? "";
+        tr.appendChild(td_user);
+
+        // Cantidad y particiones como texto (las que ya tenía la PO); se cambian con "Aplicar a las marcadas".
+        tr.dataset.qtyType = pos_qty_types[po_id] ?? "";
+        tr.dataset.qtyParts = pos_qty_parts[po_id] ?? "";
+
+        const td_type = create_cell("");
+        td_type.className = "qty_row_type";
+
+        const td_parts = create_cell("");
+        td_parts.className = "qty_row_parts";
+
+        // Tipo de inspección actual de la PO (al reasignar); se cambia con "Aplicar a las marcadas".
+        const last_type = pos_inspections[po_id]?.at(-1);
+
+        tr.dataset.idInsType = String(last_type?.id_ins_type ?? pos_db_types[po_id]?.id_ins_type ?? "");
+        tr.dataset.typeName = last_type?.type_name ?? pos_db_types[po_id]?.name_ins ?? "";
+
+        const td_inspection = create_cell(tr.dataset.typeName || "—");
+        td_inspection.className = "qty_row_inspection";
+
+        tr.append(td_type, td_parts, td_inspection);
+        body.appendChild(tr);
+
+        show_qty_row(tr);
     });
 
     console.log("Asignar inspección a PO con ID:", selected);
@@ -1394,16 +1461,149 @@ function update_defects_badge() {
 
 
 // Guardar la misma inspección en cada PO seleccionada (queda Pendiente).
-function save_inspection(form) {
+// Crear (o corregir si sigue Pendiente) la inspección en ins_aqls. Regresa su id_ins_aql.
+// Agregar al final de un select la opción para dejar el dato en blanco.
+function add_clear_option(id_select, text) {
 
-    const ids_po = JSON.parse(form.dataset.idsPo || "[]");
-    const type_select = document.getElementById("inspection_type");
-    const type_error = document.getElementById("error_inspection_type");
+    const select = document.getElementById(id_select);
+    if (!select) return;
 
-    // Limpiar el error anterior del tipo.
-    if (type_error) {
-        type_error.hidden = true;
-        type_error.textContent = "";
+    const option = document.createElement("option");
+    option.value = "clear";
+    option.textContent = text;
+    select.appendChild(option);
+}
+
+
+// Mostrar en la fila la cantidad y las particiones guardadas en su dataset.
+function show_qty_row(tr) {
+
+    tr.querySelector(".qty_row_type").textContent = tr.dataset.qtyType || "—";
+    tr.querySelector(".qty_row_parts").textContent =
+        tr.dataset.qtyType === "Parcial" && tr.dataset.qtyParts ? tr.dataset.qtyParts : "—";
+}
+
+
+// "Aplicar a las marcadas": poner el mismo inspector, cantidad y particiones en las filas marcadas.
+function apply_bulk_qty() {
+
+    const ins_select = document.getElementById("inspection_type");
+    const user = document.getElementById("bulk_qty_user").value;
+    const type = document.getElementById("bulk_qty_type").value;
+    const parts = document.getElementById("bulk_qty_parts").value.trim();
+
+    if (ins_select.value === "" && user === "" && type === "") {
+        alert("Selecciona un tipo de inspección, un usuario o una cantidad para aplicar.");
+        return;
+    }
+
+    // Parcial pide 2 particiones o más.
+    if (type === "Parcial" && (!/^\d+$/.test(parts) || Number(parts) < 2)) {
+        alert("Escribe en cuántas partes se dividió la PO (2 o más).");
+        document.getElementById("bulk_qty_parts").focus();
+        return;
+    }
+
+    const checked = document.querySelectorAll("#inspection_qty_body .qty_row_check:checked");
+
+    if (checked.length === 0) {
+        alert("Marca al menos una PO para aplicar.");
+        return;
+    }
+
+    checked.forEach(function (check) {
+
+        const tr = check.closest("tr");
+
+        // Inspector: quitarlo, o guardarlo en la fila y mostrar su nombre.
+        if (user === "clear") {
+            tr.dataset.idUser = "";
+            tr.dataset.userName = "";
+            tr.querySelector(".qty_row_user").textContent = "—";
+        } else if (user !== "") {
+            const user_select = document.getElementById("bulk_qty_user");
+            tr.dataset.idUser = user;
+            tr.dataset.userName = user_select.options[user_select.selectedIndex].text;
+            tr.querySelector(".qty_row_user").textContent = tr.dataset.userName;
+        }
+
+        // Tipo de inspección: quitarlo, o guardarlo en la fila.
+        if (ins_select.value === "clear") {
+            tr.dataset.idInsType = "";
+            tr.dataset.typeName = "";
+            tr.querySelector(".qty_row_inspection").textContent = "—";
+        } else if (ins_select.value !== "") {
+            tr.dataset.idInsType = ins_select.value;
+            tr.dataset.typeName = ins_select.options[ins_select.selectedIndex].text;
+            tr.querySelector(".qty_row_inspection").textContent = tr.dataset.typeName;
+        }
+
+        // Cantidad y particiones (vacío al quitarla).
+        if (type !== "") {
+            tr.dataset.qtyType = type === "clear" ? "" : type;
+            tr.dataset.qtyParts = type === "Parcial" ? parts : "";
+            show_qty_row(tr);
+        }
+
+        tr.classList.remove("invalid");
+
+        // Desmarcar la fila para seguir con las demás (por ejemplo, otro inspector).
+        check.checked = false;
+    });
+
+    update_select_all_qty();
+}
+
+
+// Actualizar el checkbox principal de la tablita.
+function update_select_all_qty() {
+
+    const select_all = document.getElementById("select_all_qty");
+    if (!select_all) return;
+
+    const checks = document.querySelectorAll("#inspection_qty_body .qty_row_check");
+    const checked = document.querySelectorAll("#inspection_qty_body .qty_row_check:checked");
+
+    select_all.checked = checks.length > 0 && checked.length === checks.length;
+    select_all.indeterminate = checked.length > 0 && checked.length < checks.length;
+}
+
+
+async function assign_inspection_in_db(po_number, id_ins_type, id_ins_aql = null, qty_type = null, qty_parts = null, id_user = null) {
+
+    const response = await fetch("/sistema_calidad/php/pos.php?action=assign_inspection", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            number_po: po_number,
+            id_ins_type: Number(id_ins_type),
+            id_ins_aql: id_ins_aql,
+            qty_type: qty_type,
+            qty_parts: qty_parts,
+            id_user: id_user
+        })
+    });
+
+    const result = await response.json().catch(() => null);
+
+    if (!response.ok || !result?.success) {
+        throw new Error(result?.message || `El servidor respondió ${response.status} (${response.statusText})`);
+    }
+
+    return result.id_ins_aql;
+}
+
+
+async function save_inspection(form) {
+
+    // Traer primero las inspecciones guardadas (para corregir la Pendiente y no duplicarla).
+    await load_inspections_from_db();
+
+    const qty_error = document.getElementById("error_inspection_quantity");
+
+    if (qty_error) {
+        qty_error.hidden = true;
+        qty_error.textContent = "";
     }
 
 
@@ -1411,287 +1611,197 @@ function save_inspection(form) {
        VALIDAR ANTES DE GUARDAR
     ========================================== */
 
-    // El tipo de inspección es obligatorio.
-    if (type_select.value === "") {
+    // Datos de cada fila. Una fila con tipo de inspección necesita usuario y cantidad;
+    // sin tipo, se guardan el usuario y la cantidad como estén (vacío = quitarlos).
+    const rows = [];
+    let first_invalid = null;
 
-        if (type_error) {
-            type_error.textContent = "Seleccione un tipo de inspección.";
-            type_error.hidden = false;
+    document.querySelectorAll("#inspection_qty_body tr").forEach(function (tr) {
+
+        const row = {
+            po_id: tr.dataset.idPo,
+            id_user: tr.dataset.idUser ?? "",
+            name_user: tr.dataset.userName ?? "",
+            id_ins_type: tr.dataset.idInsType ?? "",
+            type_name: tr.dataset.typeName ?? "",
+            qty_type: tr.dataset.qtyType ?? "",
+            qty_parts: tr.dataset.qtyType === "Parcial" ? Number(tr.dataset.qtyParts) : null
+        };
+
+        const valid_parts = row.qty_type !== "Parcial" || (Number.isInteger(row.qty_parts) && row.qty_parts >= 2);
+        const valid = valid_parts && (row.id_ins_type === "" || (row.id_user !== "" && row.qty_type !== ""));
+
+        tr.classList.toggle("invalid", !valid);
+
+        if (!valid && !first_invalid) {
+            first_invalid = document.getElementById(row.id_user === "" ? "bulk_qty_user" : "bulk_qty_type");
         }
 
-        type_select.focus();
+        rows.push(row);
+    });
+
+    if (first_invalid) {
+
+        if (qty_error) {
+            qty_error.textContent = "Revisa las filas en rojo: las PO con inspección necesitan usuario y cantidad (Total o Parcial con sus particiones).";
+            qty_error.hidden = false;
+        }
+
+        first_invalid.focus();
         return;
     }
 
 
     /* ==========================================
-       REGISTRAR LA INSPECCIÓN
+       GUARDAR CADA PO
     ========================================== */
 
-    // Buscar los datos del tipo elegido (división y nivel).
-    const type_data = pos_inspection_types.find(function (item) {
-        return String(item.id_ins_type) === type_select.value;
-    });
+    const button = document.getElementById("btn_save_inspection");
+    if (button) button.disabled = true;
 
-    // Una inspección por cada PO, con el inspector asignado a esa PO.
-    ids_po.forEach(function (po_id) {
+    // PO que no se pudieron guardar en la base de datos.
+    const failed = [];
 
-        // El inspector es el usuario asignado a la PO.
-        const assignment = pos_assignments[po_id];
+    for (const row of rows) {
 
-        // Crear el historial de la PO si todavía no existe.
-        if (!pos_inspections[po_id]) {
-            pos_inspections[po_id] = [];
+        const po_id = row.po_id;
+        const po_number = get_pos_by_id(po_id)?.quantities[1] ?? "—";
+        const history = pos_inspections[po_id] ?? [];
+        const last = history.at(-1);
+        const is_pending = last?.result === "Pendiente";
+
+        // Crear una inspección nueva solo si la PO no tiene una Pendiente y el tipo cambió (o no tenía).
+        const type_changed = String(last?.id_ins_type ?? "") !== String(row.id_ins_type);
+        const assign = row.id_ins_type !== "" && (is_pending || !last || type_changed);
+
+        // Quitar la inspección Pendiente si se dejó sin tipo.
+        const remove_pending = row.id_ins_type === "" && is_pending;
+
+        try {
+
+            if (assign) {
+
+                // Guardar en ins_aqls (crear la fila o corregir la Pendiente) con usuario y cantidad.
+                const id_ins_aql = await assign_inspection_in_db(
+                    po_number, row.id_ins_type, is_pending ? (last.id_ins_aql ?? null) : null,
+                    row.qty_type, row.qty_parts, row.id_user
+                );
+
+                const type_data = pos_inspection_types.find(item => String(item.id_ins_type) === String(row.id_ins_type));
+
+                const data = {
+                    id_ins_aql: id_ins_aql,
+                    id_ins_type: row.id_ins_type,
+                    division: type_data?.division ?? "—",
+                    type_name: type_data?.name_ins ?? row.type_name,
+                    level: type_data?.level ?? "—",
+                    id_inspector: row.id_user,
+                    inspector: row.name_user,
+                    date_time: get_date_time()
+                };
+
+                if (is_pending) {
+                    Object.assign(last, data);
+                } else {
+                    pos_inspections[po_id] = history;
+                    history.push({
+                        id: next_inspection_id++,
+                        po_id: po_id,
+                        po_number: po_number,
+                        created_at: get_pos_date(),
+                        ...data,
+
+                        // Se llenan al registrar el resultado en Inspecciones.
+                        defects: null,
+                        load_size: null,
+                        sample_size: null,
+                        result: "Pendiente",
+                        result_date_time: null,
+                        id_aql: null,
+                        started_at: null,
+                        finished_at: null
+                    });
+                }
+
+                pos_db_types[po_id] = { id_ins_type: row.id_ins_type, name_ins: data.type_name };
+
+            } else {
+
+                // Sin inspección nueva: guardar usuario y cantidad (y quitar la Pendiente si se pidió).
+                const response = await fetch("/sistema_calidad/php/pos.php?action=update_po_assignment", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        number_po: po_number,
+                        id_user: row.id_user || null,
+                        qty_type: row.qty_type || null,
+                        qty_parts: row.qty_parts,
+                        remove_id_ins_aql: remove_pending ? (last.id_ins_aql ?? null) : null
+                    })
+                });
+
+                const result = await response.json().catch(() => null);
+
+                if (!response.ok || !result?.success) {
+                    throw new Error(result?.message || `El servidor respondió ${response.status} (${response.statusText})`);
+                }
+
+                if (remove_pending) {
+
+                    history.pop();
+
+                    // El tipo de la PO vuelve al de su inspección anterior (o ninguno).
+                    const previous = history.at(-1);
+
+                    if (previous) pos_db_types[po_id] = { id_ins_type: String(previous.id_ins_type), name_ins: previous.type_name };
+                    else delete pos_db_types[po_id];
+                }
+            }
+
+        } catch (error) {
+            console.error(`Error al guardar la asignación de la PO ${po_number}:`, error);
+            failed.push(`${po_number}: ${error.message}`);
+            continue;
         }
 
-        // Si la última sigue Pendiente, se corrige esa en lugar de agregar otra.
-        const pending = pos_inspections[po_id].at(-1);
+        // Usuario asignado (conservar la fecha si no cambió; vacío = sin usuario).
+        const previous_user = pos_assignments[po_id];
 
-        if (pending?.result === "Pendiente") {
-
-            pending.id_ins_type = type_select.value;
-            pending.division = type_data?.division ?? "—";
-            pending.type_name = type_data?.name_ins ?? type_select.options[type_select.selectedIndex].text;
-            pending.level = type_data?.level ?? "—";
-            pending.id_inspector = assignment?.id_user ?? null;
-            pending.inspector = assignment?.name_user ?? "—";
-            pending.date_time = get_date_time();
-
-            return;
+        if (row.id_user === "") {
+            delete pos_assignments[po_id];
+        } else {
+            pos_assignments[po_id] = {
+                id_user: row.id_user,
+                name_user: row.name_user,
+                assigned_at: previous_user && String(previous_user.id_user) === String(row.id_user)
+                    ? previous_user.assigned_at
+                    : get_pos_date()
+            };
         }
 
-        const inspection = {
-            id: next_inspection_id++,
-            po_id: po_id,
-            po_number: get_pos_by_id(po_id)?.quantities[1] ?? "—",
-            created_at: get_pos_date(),
-            id_ins_type: type_select.value,
-            division: type_data?.division ?? "—",
-            type_name: type_data?.name_ins ?? type_select.options[type_select.selectedIndex].text,
-            level: type_data?.level ?? "—",
-            id_inspector: assignment?.id_user ?? null,
-            inspector: assignment?.name_user ?? "—",
-            date_time: get_date_time(),
+        // Cantidad de la PO (la usa el documento de Resumen; vacío = sin cantidad).
+        if (row.qty_type === "") delete pos_qty_types[po_id];
+        else pos_qty_types[po_id] = row.qty_type;
 
-            // Se llenan al registrar el resultado en Inspecciones.
-            defects: null,
-            load_size: null,
-            sample_size: null,
-            result: "Pendiente",
-            result_date_time: null,
+        if (row.qty_type === "Parcial") pos_qty_parts[po_id] = row.qty_parts;
+        else delete pos_qty_parts[po_id];
+    }
 
-            // Renglón de la tabla AQL que se usó (para ins_aqls).
-            id_aql: null
-        };
-
-        pos_inspections[po_id].push(inspection);
-    });
+    if (button) button.disabled = false;
 
     // Actualizar el número de Defectos.
     update_defects_badge();
 
-    // Mostrar el tipo de inspección en la tabla de PO.
+    // Mostrar los cambios en la tabla de PO.
     load_pos_table(pos_records);
 
     close_form("assign_ins_js");
 
-    console.log("Inspección guardada en PO con ID:", ids_po);
-}
-
-
-// Abrir el modal Asignar usuario con las PO seleccionadas.
-function open_assign_user() {
-
-    const selected = get_selected_pos();
-
-    // Debe haber al menos una PO seleccionada.
-    if (selected.length === 0) {
-        alert("Selecciona al menos una PO para asignar usuario.");
-        return;
+    if (failed.length > 0) {
+        alert(`No se pudo guardar la asignación de estas PO:\n\n${failed.join("\n")}`);
     }
 
-    const table = document.getElementById("assign_user_table_body");
-
-    if (!table) {
-        console.error("No se encontró la tabla de Asignar usuario.");
-        return;
-    }
-
-    // Abrir el modal con el formulario limpio.
-    open_form("asing_user_js", true);
-
-    // Llenar el select de usuarios.
-    fill_select("bulk_user", "Seleccione un usuario", pos_users, "id_user", "name_user");
-
-    // Limpiar filas anteriores.
-    table.innerHTML = "";
-
-
-    /* ==========================================
-       AGREGAR UNA FILA POR PO
-    ========================================== */
-
-    selected.forEach(function (po_id) {
-
-        const record = get_pos_by_id(po_id);
-        if (!record) return;
-
-        const quantities = record.quantities;
-        const tr = document.createElement("tr");
-
-        // Checkbox de la PO (marcado por defecto).
-        const td_check = document.createElement("td");
-        const checkbox = document.createElement("input");
-
-        checkbox.type = "checkbox";
-        checkbox.className = "select_assign_check";
-        checkbox.value = po_id;
-        checkbox.checked = true;
-
-        td_check.appendChild(checkbox);
-        tr.appendChild(td_check);
-
-        // PO, Modelo, Artículo y Color.
-        tr.appendChild(create_cell(quantities[1]));
-        tr.appendChild(create_cell(quantities[2]));
-        tr.appendChild(create_cell(quantities[3]));
-        tr.appendChild(create_cell(quantities[4]));
-
-        // Usuario asignado (muestra el actual si ya tiene uno).
-        const assignment = pos_assignments[po_id];
-        const td_user = create_cell(assignment?.name_user ?? "—");
-
-        td_user.className = "assign_user_cell";
-        tr.appendChild(td_user);
-
-        if (assignment) {
-            tr.dataset.idUser = assignment.id_user;
-            tr.dataset.userName = assignment.name_user;
-        }
-
-        table.appendChild(tr);
-    });
-
-    // Sincronizar el checkbox principal de la tablita.
-    update_select_all_assign();
-
-    console.log("PO para asignar usuario:", selected);
-}
-
-
-// Actualizar el checkbox principal de Asignar usuario.
-function update_select_all_assign() {
-
-    const select_all = document.getElementById("select_all_assign");
-    if (!select_all) return;
-
-    const checkboxes = document.querySelectorAll(
-        "#assign_user_table_body .select_assign_check"
-    );
-
-    const checked_boxes = document.querySelectorAll(
-        "#assign_user_table_body .select_assign_check:checked"
-    );
-
-    select_all.checked =
-        checkboxes.length > 0 &&
-        checked_boxes.length === checkboxes.length;
-
-    select_all.indeterminate =
-        checked_boxes.length > 0 &&
-        checked_boxes.length < checkboxes.length;
-}
-
-
-// Aplicar el usuario elegido a las PO marcadas de la tablita.
-function apply_bulk_user() {
-
-    const select = document.getElementById("bulk_user");
-    const id_user = select?.value ?? "";
-
-    // Debe haber un usuario elegido.
-    if (id_user === "") {
-        alert("Selecciona un usuario para aplicar.");
-        return;
-    }
-
-    const name_user = select.options[select.selectedIndex].text;
-
-    const checked_boxes = document.querySelectorAll(
-        "#assign_user_table_body .select_assign_check:checked"
-    );
-
-    // Debe haber al menos una PO marcada.
-    if (checked_boxes.length === 0) {
-        alert("Marca al menos una PO para aplicar el usuario.");
-        return;
-    }
-
-
-    /* ==========================================
-       MOSTRAR EL USUARIO EN CADA FILA MARCADA
-    ========================================== */
-
-    checked_boxes.forEach(function (checkbox) {
-
-        const tr = checkbox.closest("tr");
-
-        // Guardar el usuario en la fila.
-        tr.dataset.idUser = id_user;
-        tr.dataset.userName = name_user;
-
-        // Mostrarlo en la columna Usuario asignado.
-        tr.querySelector(".assign_user_cell").textContent = name_user;
-
-        // Desmarcar la fila para continuar con las demás.
-        checkbox.checked = false;
-    });
-
-    update_select_all_assign();
-}
-
-
-// Guardar las asignaciones en la tabla de PO.
-function save_assign_user() {
-
-    const rows = document.querySelectorAll("#assign_user_table_body tr");
-
-    // Filas que ya tienen un usuario aplicado.
-    const assigned_rows = Array.from(rows).filter(tr => tr.dataset.idUser);
-
-    if (assigned_rows.length === 0) {
-        alert("Aplica un usuario a al menos una PO antes de guardar.");
-        return;
-    }
-
-
-    /* ==========================================
-       REGISTRAR LAS ASIGNACIONES
-    ========================================== */
-
-    assigned_rows.forEach(function (tr) {
-
-        const po_id = tr.querySelector(".select_assign_check").value;
-        const previous = pos_assignments[po_id];
-
-        // Conservar la fecha si el usuario no cambió.
-        const assigned_at =
-            previous && previous.id_user === tr.dataset.idUser
-                ? previous.assigned_at
-                : get_pos_date();
-
-        pos_assignments[po_id] = {
-            id_user: tr.dataset.idUser,
-            name_user: tr.dataset.userName,
-            assigned_at: assigned_at
-        };
-    });
-
-    // Actualizar la tabla y cerrar el modal.
-    load_pos_table(pos_records);
-    close_form("asing_user_js");
-
-    console.log("Asignaciones guardadas:", pos_assignments);
+    console.log("Asignación guardada en PO con ID:", rows.map(row => row.po_id));
 }
 
 
@@ -1840,6 +1950,10 @@ function build_pos_payload() {
             // Tipo de la inspección más reciente (null si todavía no tiene).
             id_ins_type: pos_inspections[po_id]?.at(-1)?.id_ins_type ?? pos_db_types[po_id]?.id_ins_type ?? null,
 
+            // Cantidad: Total o Parcial (null si todavía no se elige).
+            qty_type: pos_qty_types[po_id] ?? null,
+            qty_parts: pos_qty_types[po_id] === "Parcial" ? (pos_qty_parts[po_id] ?? null) : null,
+
             sizes: sizes
         });
     }
@@ -1871,6 +1985,7 @@ async function load_pos_from_db() {
         pos_dates = {};
         pos_assignments = {};
         pos_db_types = {};
+        pos_qty_types = {};
 
         result.pos.forEach(function (po) {
 
@@ -1899,6 +2014,10 @@ async function load_pos_from_db() {
 
             // Fecha de registro y usuario asignado.
             pos_dates[po_id] = po.created_at ?? get_pos_date();
+
+            // Cantidad guardada (Total o Parcial).
+            if (po.qty_type) pos_qty_types[po_id] = po.qty_type;
+            if (po.qty_parts) pos_qty_parts[po_id] = Number(po.qty_parts);
 
             // Tipo de inspección guardado.
             if (po.id_ins_type) {
@@ -1942,29 +2061,8 @@ async function save_pos_to_db() {
     }
 
 
-    /* ==========================================
-       AVISAR DE LAS PO SIN USUARIO
-    ========================================== */
-
-    // Se pueden guardar sin usuario y asignarlo otro día.
-    const without_user = pos
-        .filter(po => !po.id_user)
-        .map(po => po.number_po);
-
-    if (without_user.length > 0) {
-
-        // Mostrar máximo 10 PO para que el aviso no sea muy largo.
-        const list = without_user.slice(0, 10).join(", ");
-        const extra = without_user.length > 10 ? ` y ${without_user.length - 10} más` : "";
-
-        const go_on = confirm(
-            `${without_user.length} de ${pos.length} PO todavía no tienen usuario asignado ` +
-            `(${list}${extra}).\n\n` +
-            `Se guardarán sin usuario y podrás asignarlas después. ¿Continuar?`
-        );
-
-        if (!go_on) return;
-    }
+    // PO sin usuario: se pueden guardar y asignarlo otro día (se avisa al final).
+    const without_user = pos.filter(po => !po.id_user).length;
 
     // Evitar que se presione dos veces mientras se guarda.
     const button = document.getElementById("btn_save_pos");
@@ -1988,7 +2086,18 @@ async function save_pos_to_db() {
         // Recordar lo que quedó guardado para saber si hay cambios pendientes.
         last_saved_pos = JSON.stringify(build_pos_payload());
 
-        alert(result.message);
+        // Un solo mensaje con el resumen del guardado.
+        let message =
+            `PO's guardadas: ${pos.length}\n` +
+            `Nuevas: ${result.inserted ?? 0} · Actualizadas: ${result.updated ?? 0}`;
+
+        if (without_user > 0) {
+            message +=
+                `\n\n${without_user} de ${pos.length} no tienen usuario asignado.\n` +
+                `Podrás asignarlas después.`;
+        }
+
+        alert(message);
         console.log("PO guardadas:", result);
 
     } catch (error) {
@@ -2073,6 +2182,23 @@ document.addEventListener("change", function (event) {
         target.value = "";
     }
 
+    // Asignar PO: marcar todas las filas o una.
+    if (target.matches("#select_all_qty")) {
+        document.querySelectorAll("#inspection_qty_body .qty_row_check")
+            .forEach(check => check.checked = target.checked);
+    }
+
+    if (target.matches("#inspection_qty_body .qty_row_check")) {
+        update_select_all_qty();
+    }
+
+    // Asignar PO: "Aplicar a las marcadas" solo pide particiones con Parcial.
+    if (target.matches("#bulk_qty_type")) {
+        const bulk_parts = document.getElementById("bulk_qty_parts");
+        bulk_parts.disabled = target.value !== "Parcial";
+        if (bulk_parts.disabled) bulk_parts.value = "";
+    }
+
     // Seleccionar todas las PO.
     if (target.matches("#select_all_pos")) {
         toggle_all_pos(target.checked);
@@ -2081,18 +2207,6 @@ document.addEventListener("change", function (event) {
     // Actualizar el checkbox principal.
     if (target.matches("#pos_table_excel .select_pos_check")) {
         update_select_all();
-    }
-
-    // Asignar usuario: seleccionar todas las PO de la tablita.
-    if (target.matches("#select_all_assign")) {
-        document
-            .querySelectorAll("#assign_user_table_body .select_assign_check")
-            .forEach(checkbox => checkbox.checked = target.checked);
-    }
-
-    // Asignar usuario: actualizar el checkbox principal.
-    if (target.matches("#assign_user_table_body .select_assign_check")) {
-        update_select_all_assign();
     }
 
     // Filtros de estado y mes/año.
@@ -2183,8 +2297,7 @@ document.addEventListener("click", function (event) {
     if (target.closest("#btn_delete_pos")) return open_delete_pos();
     if (target.closest("#btn_confirm_delete")) return confirm_delete_pos();
     if (target.closest("#btn_type_ins")) return open_assign_ins();
-    if (target.closest("#btn_assign_user")) return open_assign_user();
-    if (target.closest("#btn_apply_user")) return apply_bulk_user();
+    if (target.closest("#btn_apply_qty")) return apply_bulk_qty();
     if (target.closest("#btn_save_pos")) return save_pos_to_db();
 });
 
@@ -2207,15 +2320,9 @@ document.addEventListener("submit", function (event) {
         save_edit_pos(target);
     }
 
-    // Asignar inspección: guardar en el historial.
+    // Asignar PO: guardar inspector, inspección y cantidades.
     if (target.matches("#form_assign_ins")) {
         event.preventDefault();
         save_inspection(target);
-    }
-
-    // Asignar usuario: guardar las asignaciones.
-    if (target.matches("#form_assign_user")) {
-        event.preventDefault();
-        save_assign_user();
     }
 });

@@ -9,38 +9,49 @@
 /* -------------------------------------  BLOQUE:  Inspecciones de la base de datos ------------------------------------- */
 
 // El resultado y los defectos se guardan en ins_aqls (columnas result y defects).
-// Los registros viejos que no los tienen se leen del navegador (localStorage), donde se guardaban antes.
-const INSPECTION_STATES_KEY = "controlix_inspection_states";
 
 // Ya se trajeron las inspecciones de la base de datos en esta sesión.
 let inspections_loaded = false;
 
 
-// Leer los estados guardados antes en el navegador (solo para registros viejos).
-function read_inspection_states() {
+// Validaciones de la base de datos ({ category, description, option }) a { key: opción }.
+function get_validations_from_db(rows) {
 
-    try {
-        return JSON.parse(localStorage.getItem(INSPECTION_STATES_KEY)) ?? {};
-    } catch (error) {
-        return {};
-    }
+    const answers = {};
+
+    rows.forEach(function (row) {
+
+        const description = String(row.description ?? "").trim().toLowerCase();
+
+        // Opción escrita igual que en el modal ("No Conforme" → "No conforme").
+        const option = VALIDATION_OPTIONS.find(function (item) {
+            return item.value.toLowerCase() === String(row.option ?? "").trim().toLowerCase();
+        })?.value ?? row.option;
+
+        // El servidor regresa la clave del punto (fabric_approval).
+        if (row.key) {
+            answers[row.key] = option;
+            return;
+        }
+
+        VALIDATION_SECTIONS.forEach(function (section) {
+            section.items.forEach(function (item) {
+                if (item.text.toLowerCase() === description) answers[item.key] = option;
+            });
+        });
+    });
+
+    return answers;
 }
 
 
-// Fecha de MySQL ("2026-11-26 10:05:00") a "26/11/2026 10:05".
-function format_db_date_time(value) {
-
-    const [date = "", time = ""] = String(value ?? "").split(" ");
-    const [year, month, day] = date.split("-");
-
-    return year ? `${day}/${month}/${year} ${time.slice(0, 5)}`.trim() : "—";
-}
-
-
-// Traer las inspecciones de la base de datos (una vez por sesión, si no hay en memoria).
+// Traer las inspecciones de la base de datos (una vez por sesión).
 async function load_inspections_from_db() {
 
-    if (inspections_loaded || Object.keys(pos_inspections).length > 0) return;
+    // La lista de validaciones también viene de la base de datos.
+    await load_validation_catalog();
+
+    if (inspections_loaded) return;
 
     // Las PO también se necesitan (cantidades, cajas): traerlas si todavía no están.
     if (pos_records.length <= 1) await load_pos_from_db();
@@ -59,7 +70,6 @@ async function load_inspections_from_db() {
             throw new Error(result.message || "No se pudieron cargar las inspecciones.");
         }
 
-        const states = read_inspection_states();
         const loaded = {};
 
         // Inspecciones con resultado (ins_aqls).
@@ -67,7 +77,6 @@ async function load_inspections_from_db() {
 
             const po_id = String(row.id_po);
             const history = loaded[po_id] ??= [];
-            const state = states[row.id_ins_aql] ?? {};
             const details = row.defect_details ?? [];
 
             history.push({
@@ -88,18 +97,33 @@ async function load_inspections_from_db() {
                 attempt: history.length + 1,
                 id_previous: history.at(-1)?.id ?? null,
 
-                // Resultado y defectos de ins_aqls; en registros viejos, del navegador o de los defectos registrados.
-                result: row.result ?? state.result ?? (details.length > 0 ? "Rechazado" : "Aceptado"),
+                // Resultado y defectos de ins_aqls; en registros viejos sin ellos, de los defectos registrados.
+                // Sin resultado y sin rango AQL: todavía Pendiente.
+                result: row.result ?? (
+                    row.id_aql ? (details.length > 0 ? "Rechazado" : "Aceptado") : "Pendiente"
+                ),
                 defects: row.defects !== null && row.defects !== undefined
                     ? Number(row.defects)
-                    : (state.defects ?? (details.length > 0 ? details.length : null)),
-                result_date_time: state.result_date_time ?? format_db_date_time(row.created_at),
+                    : (details.length > 0 ? details.length : null),
+                result_date_time: row.id_aql ? format_db_date_time(row.created_at) : null,
 
                 load_size: row.load_size,
                 sample_size: row.sample_size !== null ? Number(row.sample_size) : null,
                 id_aql: row.id_aql ? Number(row.id_aql) : null,
                 id_ins_aql: Number(row.id_ins_aql),
-                defect_details: details
+                defect_details: details,
+
+                // Validaciones y cajas guardadas.
+                validations: get_validations_from_db(row.validations ?? []),
+                boxes: row.ins_boxes || null,
+                boxes_count: row.ins_boxes ? (parse_boxes(row.ins_boxes).boxes?.length ?? 0) : 0,
+
+                // Evidencias de General guardadas (info_general).
+                general_rows: row.general ?? [],
+
+                // Hora en que el inspector inició y finalizó la PO.
+                started_at: row.started_at ?? null,
+                finished_at: row.finished_at ?? null
             });
         });
 
@@ -126,14 +150,14 @@ async function load_inspections_from_db() {
                 sample_size: null,
                 result: "Pendiente",
                 result_date_time: null,
-                id_aql: null
+                id_aql: null,
+                started_at: null,
+                finished_at: null
             });
         });
 
-        // No reemplazar si mientras tanto se asignaron inspecciones en esta sesión.
-        if (Object.keys(pos_inspections).length === 0) {
-            Object.assign(pos_inspections, loaded);
-        }
+        // La base de datos manda; solo se conservan las de esta sesión de PO que todavía no están guardadas.
+        Object.assign(pos_inspections, loaded);
 
         // Los ID nuevos deben ser mayores a los que ya existen.
         const ids = Object.values(pos_inspections).flat().map(inspection => Number(inspection.id) || 0);
@@ -394,12 +418,11 @@ async function open_register_result() {
 
     const po_id = selected[0];
 
-    // Buscar la inspección que todavía no tiene resultado.
-    const index = (pos_inspections[po_id] ?? [])
-        .findIndex(inspection => inspection.result === "Pendiente");
+    // La inspección más reciente de la PO: Pendiente (registrar) o con resultado (editar).
+    const index = (pos_inspections[po_id] ?? []).length - 1;
 
-    if (index === -1) {
-        alert("La PO seleccionada no tiene inspecciones pendientes.");
+    if (index < 0) {
+        alert("La PO seleccionada no tiene inspecciones.");
         return;
     }
 
@@ -423,9 +446,14 @@ async function open_register_result() {
     document.getElementById("result_type").value = inspection.type_name;
     document.getElementById("result_inspector").value = inspection.inspector;
 
+    // Editar: mostrar los defectos que ya tenía.
+    document.getElementById("inspection_defect").value = inspection.defects ?? "";
+
     // Buscar el LOAD SIZE que le corresponde.
     hide_inspection_result();
     await load_result_aql(inspection.id_ins_type, quantity);
+
+    if (inspection.defects !== null && inspection.defects !== undefined) evaluate_result();
 }
 
 
@@ -622,6 +650,7 @@ async function save_result(form) {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
+                id_ins_aql: inspection.id_ins_aql ?? null,
                 number_po: inspection.po_number,
                 id_ins_type: Number(inspection.id_ins_type),
                 id_aql: Number(result_aql.id_aql),
@@ -684,56 +713,9 @@ async function save_result(form) {
 /* -------------------------------------  BLOQUE:  Validaciones ------------------------------------- */
 
 // Lista de verificación de cada inspección: secciones con sus puntos.
-const VALIDATION_SECTIONS = [
-    {
-        title: "General",
-        items: [
-            { key: "fabric_approval", text: "Aprobación de tela" },
-            { key: "sealing_sample", text: "Muestra sellada" },
-            { key: "metal_detection", text: "Detección de metales" },
-            { key: "finished_goods_testing", text: "Pruebas de producto terminado" },
-            { key: "moisture_carton", text: "Control de humedad (caja)" },
-            { key: "moisture_garment", text: "Control de humedad (prenda)" }
-        ]
-    },
-    {
-        title: "Tela y arte",
-        items: [
-            { key: "color_shade", text: "Tono de color" },
-            { key: "handfeel", text: "Tacto de la tela" },
-            { key: "appearance", text: "Apariencia" },
-            { key: "print_decorations", text: "Estampado, bordado y decoraciones" }
-        ]
-    },
-    {
-        title: "Etiquetas",
-        items: [
-            { key: "fiber_content", text: "Contenido de fibra" },
-            { key: "care_instructions", text: "Instrucciones de cuidado" },
-            { key: "decorative_label", text: "Etiqueta decorativa" },
-            { key: "adicom_label", text: "Etiqueta Adicom" },
-            { key: "country_origin", text: "País de origen" },
-            { key: "size_key", text: "Etiqueta de talla" },
-            { key: "eight_flag_label", text: "Etiqueta de 8 banderas" },
-            { key: "additional_label", text: "Etiqueta adicional" }
-        ]
-    },
-    {
-        title: "Empacado",
-        items: [
-            { key: "shipping_mark", text: "Marca de envío" },
-            { key: "plastic_bag", text: "Bolsa de plástico" },
-            { key: "color_size_qty", text: "Color, talla y cantidad" },
-            { key: "hangtag", text: "Etiqueta colgante" }
-        ]
-    },
-    {
-        title: "Medidas",
-        items: [
-            { key: "measurements", text: "Medir mínimo 2 piezas por talla, según el procedimiento de inspección de adidas" }
-        ]
-    }
-];
+// Categorías y puntos de validación: se leen de la base de datos (val_categories y val_des) ya traducidos al español.
+// [{ title: "General", items: [{ key: "1", text: "Aprobación de tela" }, ...] }, ...]
+let VALIDATION_SECTIONS = [];
 
 // Opciones de cada punto y su clase de color.
 const VALIDATION_OPTIONS = [
@@ -742,8 +724,37 @@ const VALIDATION_OPTIONS = [
     { value: "N/A", class_name: "val_na" }
 ];
 
-// Total de puntos de la lista.
-const VALIDATION_TOTAL = VALIDATION_SECTIONS.reduce((sum, section) => sum + section.items.length, 0);
+// Total de puntos de la lista (se calcula al leerla de la base de datos).
+let VALIDATION_TOTAL = 0;
+
+
+// Traer de PHP la lista de validaciones (una sola vez).
+async function load_validation_catalog() {
+
+    if (VALIDATION_SECTIONS.length > 0) return;
+
+    try {
+
+        const response = await fetch("/sistema_calidad/php/pos.php?action=validation_catalog");
+
+        if (!response.ok) {
+            throw new Error(`El servidor respondió ${response.status} (${response.statusText})`);
+        }
+
+        const result = await response.json();
+
+        if (!result.success) {
+            throw new Error(result.message || "No se pudo cargar la lista de validaciones.");
+        }
+
+        VALIDATION_SECTIONS = result.sections;
+        VALIDATION_TOTAL = VALIDATION_SECTIONS.reduce((sum, section) => sum + section.items.length, 0);
+
+    } catch (error) {
+
+        console.error("Error al cargar la lista de validaciones:", error);
+    }
+}
 
 // Respuestas mientras el modal está abierto: { fabric_approval: "Conforme", ... }
 let validation_answers = {};
@@ -1037,7 +1048,7 @@ function update_validation_counts() {
 
 
 // Guardar las respuestas en la inspección.
-function save_validations() {
+async function save_validations() {
 
     if (!validation_inspection) return;
 
@@ -1047,6 +1058,68 @@ function save_validations() {
     if (boxes?.error) {
         document.getElementById("val_boxes").focus();
         return;
+    }
+
+
+    /* ==========================================
+       GUARDAR EN LA BASE DE DATOS (validations)
+    ========================================== */
+
+    // Respuesta de cada punto: clave (fabric_approval), categoría, descripción y opción.
+    const answers = [];
+
+    VALIDATION_SECTIONS.forEach(function (section) {
+        section.items.forEach(function (item) {
+
+            const option = validation_answers[item.key];
+
+            if (option) {
+                answers.push({ key: item.key, category: section.title, description: item.text, option: option });
+            }
+        });
+    });
+
+    const button = document.getElementById("btn_save_validations");
+    if (button) button.disabled = true;
+
+    try {
+
+        // Inspección asignada antes de este cambio: crear primero su fila en ins_aqls.
+        if (!validation_inspection.id_ins_aql) {
+            validation_inspection.id_ins_aql = await assign_inspection_in_db(
+                validation_inspection.po_number, validation_inspection.id_ins_type
+            );
+        }
+
+        // La PO todavía no está guardada en la base de datos.
+        if (!validation_inspection.id_ins_aql) {
+            throw new Error(`La PO ${validation_inspection.po_number} todavía no está guardada. Presiona Guardar en Po's primero.`);
+        }
+
+        const response = await fetch("/sistema_calidad/php/pos.php?action=save_validations", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                id_ins_aql: validation_inspection.id_ins_aql,
+                boxes: boxes?.text ?? "",
+                answers: answers
+            })
+        });
+
+        const result = await response.json().catch(() => null);
+
+        if (!response.ok || !result?.success) {
+            throw new Error(result?.message || `El servidor respondió ${response.status} (${response.statusText})`);
+        }
+
+    } catch (error) {
+
+        console.error("Error al guardar las validaciones:", error);
+        alert(`No se pudieron guardar las validaciones.\n\n${error.message}`);
+        return;
+
+    } finally {
+        if (button) button.disabled = false;
     }
 
     validation_inspection.boxes = boxes?.text ?? null;

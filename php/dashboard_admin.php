@@ -57,6 +57,118 @@ require_once 'connection_bdd.php';
 // 2. RECUPERAR EL ID DEL USUARIO
 $id_user = $_SESSION['id_user'];
 
+// CAMBIAR CONTRASEÑA DESDE MI PERFIL (dashboard_admin.php?action=change_password)
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_GET['action'] ?? '') === 'change_password') {
+
+    // Recibir los datos enviados desde JavaScript
+    $data_js = json_decode(file_get_contents("php://input"), true);
+
+    $current_password = (string) ($data_js['current_password'] ?? '');
+    $new_password = (string) ($data_js['new_password'] ?? '');
+    $confirm_password = (string) ($data_js['confirm_password'] ?? '');
+
+    // Validar que vengan los tres campos
+    if ($current_password === '' || $new_password === '' || $confirm_password === '') {
+        http_response_code(400);
+
+        echo json_encode([
+            'success' => false,
+            'message' => 'Llena todos los campos.'
+        ]);
+        exit;
+    }
+
+    // Validar los requisitos de la nueva contraseña
+    if (
+        strlen($new_password) < 8 ||
+        !preg_match('/[a-z]/', $new_password) ||
+        !preg_match('/[A-Z]/', $new_password) ||
+        !preg_match('/[0-9]/', $new_password) ||
+        !preg_match('/[^A-Za-z0-9]/', $new_password)
+    ) {
+        http_response_code(400);
+
+        echo json_encode([
+            'success' => false,
+            'message' => 'La nueva contraseña no cumple todos los requisitos.'
+        ]);
+        exit;
+    }
+
+    if ($new_password !== $confirm_password) {
+        http_response_code(400);
+
+        echo json_encode([
+            'success' => false,
+            'message' => 'Las contraseñas no coinciden.'
+        ]);
+        exit;
+    }
+
+    try {
+
+        mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
+
+        // Revisar que la contraseña actual sea correcta
+        $query = $connection->prepare(
+            "SELECT passwd_user FROM myr_users WHERE id_user = ? AND status_user = 1 LIMIT 1"
+        );
+        $query->bind_param("i", $id_user);
+        $query->execute();
+
+        $row = $query->get_result()->fetch_assoc();
+        $query->close();
+
+        if (!$row || $current_password !== $row['passwd_user']) {
+            http_response_code(400);
+
+            echo json_encode([
+                'success' => false,
+                'field' => 'current',
+                'message' => 'La contraseña actual no es correcta.'
+            ]);
+            exit;
+        }
+
+        if ($new_password === $row['passwd_user']) {
+            http_response_code(400);
+
+            echo json_encode([
+                'success' => false,
+                'message' => 'La nueva contraseña debe ser diferente a la actual.'
+            ]);
+            exit;
+        }
+
+        // Guardar la nueva contraseña (tal como se escribió, igual que en Usuarios)
+        $update = $connection->prepare(
+            "UPDATE myr_users
+             SET passwd_user = ?, updated_by = ?, updated_at = NOW()
+             WHERE id_user = ?"
+        );
+        $update->bind_param("sii", $new_password, $id_user, $id_user);
+        $update->execute();
+        $update->close();
+
+        echo json_encode([
+            'success' => true,
+            'message' => 'Contraseña cambiada correctamente.'
+        ]);
+
+    } catch (Throwable $e) {
+
+        error_log($e->getMessage());
+        http_response_code(500);
+
+        echo json_encode([
+            'success' => false,
+            'message' => 'No se pudo cambiar la contraseña.'
+        ]);
+    }
+
+    exit;
+}
+
 // 3. CONSULTAR NOMBRE Y ROL
 $sql = "SELECT
             u.name_user, 

@@ -1,17 +1,27 @@
 /* -------------------------------------  BLOQUE:  Opción General (evidencias) ------------------------------------- */
 
 // Este archivo usa variables y funciones de pos.js
-// (pos_inspections, get_pos_by_id y get_date_time), por eso se carga DESPUÉS de pos.js en dashboard_admin.html.
+// (pos_inspections, get_pos_by_id, get_date_time y assign_inspection_in_db), por eso se carga DESPUÉS de pos.js en dashboard_admin.html.
 
 
-// Evidencias guardadas por PO: { po_id: { evidence: { china_hangtag: [File] ... }, evidence_at: "..." } }
-let pos_evidence = {};
+// Nombre de cada renglón de evidencias (también es el texto que se guarda en des_gnrl de img_gnrls).
+const EVIDENCE_LABELS = {
+    measures_photo: "Foto de medidas",
+    china_hangtag: "Etiqueta colgante China",
+    special_packaging: "Foto de empaque especial",
+    compare_sample: "Comparar muestra vs. producto real",
+    defect_photo: "Foto del defecto",
+    exceptional_approval: "Aprobación de desarrollo excepcional vs. producto real",
+    others: "Otros"
+};
 
-// Fotos de la PO elegida mientras se editan: { china_hangtag: [File, File], others: [File] ... }
+// Fotos de la inspección elegida mientras se editan: { china_hangtag: [File, { photo_path }], others: [File] ... }
+// File = foto nueva; { photo_path } = foto ya guardada en la base de datos.
 let evidence_photos = {};
 
-// PO elegida en el select.
+// PO e inspección elegidas en el select.
 let evidence_po_id = null;
+let evidence_index = null;
 
 // Direcciones temporales de las miniaturas (para liberarlas al cambiar de PO).
 let evidence_urls = [];
@@ -28,9 +38,55 @@ async function init_general_module() {
 }
 
 
-// Evidencias guardadas de una PO (también las usa Resumen).
+// Clave del renglón (china_hangtag) según el nombre de la categoría ("Etiqueta colgante China").
+function get_evidence_item(category) {
+
+    const name = String(category ?? "").trim().toLowerCase();
+
+    return Object.keys(EVIDENCE_LABELS)
+        .find(item => EVIDENCE_LABELS[item].toLowerCase() === name) ?? "others";
+}
+
+
+// Evidencias guardadas de una inspección: { china_hangtag: [{ photo_path }] ... }
+function get_inspection_evidence(inspection) {
+
+    const evidence = {};
+
+    (inspection?.general_rows ?? []).forEach(function (row) {
+        (evidence[get_evidence_item(row.category)] ??= []).push({ photo_path: row.photo_path });
+    });
+
+    return evidence;
+}
+
+
+// Evidencias de todas las inspecciones de una PO (las usa Resumen): { china_hangtag: [{ photo_path, attempt }] ... }
 function get_po_evidence(po_id) {
-    return pos_evidence[po_id]?.evidence ?? {};
+
+    const evidence = {};
+
+    (pos_inspections[po_id] ?? []).forEach(function (inspection, index) {
+
+        Object.entries(get_inspection_evidence(inspection)).forEach(function ([item, photos]) {
+            photos.forEach(photo => (evidence[item] ??= []).push({ ...photo, attempt: index + 1 }));
+        });
+    });
+
+    return evidence;
+}
+
+
+// Fecha de la evidencia más reciente de una PO (la usa Resumen).
+function get_po_evidence_date(po_id) {
+
+    const dates = (pos_inspections[po_id] ?? [])
+        .flatMap(inspection => inspection.general_rows ?? [])
+        .map(row => row.created_at)
+        .filter(Boolean)
+        .sort();
+
+    return dates.length > 0 ? format_db_date_time(dates.at(-1)) : null;
 }
 
 
@@ -44,7 +100,8 @@ function get_evidence_po_number(po_id) {
 }
 
 
-// Llenar el select con las PO que ya tienen un tipo de inspección asignado.
+// Llenar el select con cada inspección de las PO que ya tienen un tipo de inspección asignado.
+// Valor: "po_id|posición" (la reinspección tiene sus propias evidencias).
 function fill_evidence_pos() {
 
     const select = document.getElementById("evidence_po");
@@ -56,34 +113,46 @@ function fill_evidence_pos() {
         .filter(([po_id, inspections]) => inspections.length > 0)
         .forEach(function ([po_id, inspections]) {
 
-            const last = inspections.at(-1);
+            inspections.forEach(function (inspection, index) {
 
-            const option = document.createElement("option");
-            option.value = po_id;
-            option.textContent = `PO ${get_evidence_po_number(po_id)} · ${last.type_name}`;
-            select.appendChild(option);
+                const kind = index === 0 ? "Inspección" : `Reinspección ${index + 1}`;
+
+                const option = document.createElement("option");
+                option.value = `${po_id}|${index}`;
+                option.textContent = `PO ${get_evidence_po_number(po_id)} · ${kind} · ${inspection.type_name}`;
+                select.appendChild(option);
+            });
         });
 }
 
 
-// Mostrar los datos y las fotos de la PO elegida.
-function load_evidence_po(po_id) {
+// Inspección elegida en el select.
+function get_evidence_inspection() {
+    return evidence_po_id ? (pos_inspections[evidence_po_id] ?? [])[evidence_index] ?? null : null;
+}
+
+
+// Mostrar los datos y las fotos de la inspección elegida ("po_id|posición").
+function load_evidence_po(value) {
+
+    const [po_id, index] = String(value ?? "").split("|");
 
     evidence_po_id = po_id || null;
+    evidence_index = po_id ? Number(index) : null;
+
+    const inspection = get_evidence_inspection();
 
     // Copiar las fotos guardadas (para poder cancelar sin perderlas).
     evidence_photos = {};
 
-    Object.entries(evidence_po_id ? get_po_evidence(evidence_po_id) : {}).forEach(function ([item, files]) {
+    Object.entries(get_inspection_evidence(inspection)).forEach(function ([item, files]) {
         evidence_photos[item] = [...files];
     });
 
-    // Inspector y estado de su inspección más reciente.
-    const last = evidence_po_id ? (pos_inspections[evidence_po_id] ?? []).at(-1) : null;
-
-    document.getElementById("evidence_inspector").textContent = last?.inspector ?? "—";
+    // Inspector y estado de la inspección elegida.
+    document.getElementById("evidence_inspector").textContent = inspection?.inspector ?? "—";
     document.getElementById("evidence_status").textContent =
-        !evidence_po_id ? "—" : (last?.result ?? "Sin inspección");
+        !evidence_po_id ? "—" : (inspection?.result ?? "Sin inspección");
 
     // Sin PO no se pueden subir fotos.
     document.querySelectorAll(".btn_evidence, .evidence_input_take, .evidence_input_upload, #btn_save_evidence")
@@ -139,8 +208,13 @@ function render_all_evidence() {
 
         files.forEach(function (file, position) {
 
-            const url = URL.createObjectURL(file);
-            evidence_urls.push(url);
+            // Foto nueva: dirección temporal. Foto guardada: su ruta en el servidor.
+            let url = `/sistema_calidad/${file.photo_path}`;
+
+            if (file instanceof File) {
+                url = URL.createObjectURL(file);
+                evidence_urls.push(url);
+            }
 
             const box = document.createElement("div");
             box.className = "evidence_thumb";
@@ -153,7 +227,7 @@ function render_all_evidence() {
 
             const image = document.createElement("img");
             image.src = url;
-            image.alt = file.name;
+            image.alt = file.name ?? EVIDENCE_LABELS[item] ?? item;
 
             const remove = document.createElement("button");
             remove.type = "button";
@@ -199,31 +273,90 @@ function photo_text(total) {
 }
 
 
-// Guardar las fotos en la PO.
-function save_evidence() {
+// Guardar las fotos de la inspección en la base de datos (img_gnrls).
+async function save_evidence() {
 
-    if (!evidence_po_id) {
+    const inspection = get_evidence_inspection();
+
+    if (!inspection) {
         alert("Selecciona una PO.");
         return;
     }
 
-    const evidence = {};
+    // Una evidencia por foto: las guardadas mandan su ruta y las nuevas van como archivo.
+    const evidences = [];
+    const data = new FormData();
 
     Object.entries(evidence_photos).forEach(function ([item, files]) {
-        if (files.length > 0) evidence[item] = [...files];
+
+        files.forEach(function (file) {
+
+            const index = evidences.length;
+            const is_new = file instanceof File;
+
+            evidences.push({
+                category: EVIDENCE_LABELS[item] ?? item,
+                photo_path: is_new ? null : file.photo_path
+            });
+
+            if (is_new) data.append(`photo_${index}`, file);
+        });
     });
 
-    pos_evidence[evidence_po_id] = {
-        evidence: evidence,
-        evidence_at: get_date_time()
-    };
+    const button = document.getElementById("btn_save_evidence");
+    if (button) button.disabled = true;
 
-    alert("Evidencias guardadas.");
+    try {
 
-    console.log("Evidencias de la PO:", get_evidence_po_number(evidence_po_id));
-    console.table(Object.fromEntries(
-        Object.entries(evidence).map(([item, files]) => [item, files.length])
-    ));
+        // Inspección asignada antes de este cambio: crear primero su fila en ins_aqls.
+        if (!inspection.id_ins_aql) {
+            inspection.id_ins_aql = await assign_inspection_in_db(
+                inspection.po_number, inspection.id_ins_type
+            );
+        }
+
+        // La PO todavía no está guardada en la base de datos.
+        if (!inspection.id_ins_aql) {
+            throw new Error(`La PO ${inspection.po_number} todavía no está guardada. Presiona Guardar en Po's primero.`);
+        }
+
+        data.append("id_ins_aql", inspection.id_ins_aql);
+        data.append("evidences", JSON.stringify(evidences));
+
+        const response = await fetch("/sistema_calidad/php/pos.php?action=save_general", {
+            method: "POST",
+            body: data
+        });
+
+        const result = await response.json().catch(() => null);
+
+        if (!response.ok || !result?.success) {
+            throw new Error(result?.message || `El servidor respondió ${response.status} (${response.statusText})`);
+        }
+
+        // Guardar en la inspección las rutas que regresó el servidor.
+        // Fecha y hora local en formato de MySQL ("2026-12-01 15:57:00").
+        const now = get_db_now();
+
+        inspection.general_rows = result.photos.map(photo => ({
+            category: photo.category,
+            photo_path: photo.photo_path,
+            created_at: now
+        }));
+
+        // Volver a dibujar con las fotos ya guardadas.
+        load_evidence_po(`${evidence_po_id}|${evidence_index}`);
+
+        alert("Evidencias guardadas.");
+
+    } catch (error) {
+
+        console.error("Error al guardar las evidencias:", error);
+        alert(`No se pudieron guardar las evidencias: ${error.message}`);
+
+    } finally {
+        if (button) button.disabled = !evidence_po_id;
+    }
 }
 
 

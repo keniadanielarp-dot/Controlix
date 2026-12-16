@@ -205,16 +205,17 @@ function render_defects_table() {
 
     const selected_month = document.getElementById("filter_def_month")?.value ?? "";
 
-    // Juntar las inspecciones rechazadas con su PO y su posición en el historial.
+    // Una fila por PO: su inspección rechazada más reciente (la original o la última reinspección).
     const rows = Object.entries(pos_inspections)
-        .flatMap(function ([po_id, inspections]) {
-            return inspections.map(function (inspection, index) {
-                return { po_id: po_id, index: index, inspection: inspection };
-            });
+        .map(function ([po_id, inspections]) {
+
+            const index = inspections.findLastIndex(inspection => inspection.result === "Rechazado");
+
+            return { po_id: po_id, index: index, inspection: inspections[index] };
         })
 
-        // Solo las rechazadas.
-        .filter(row => row.inspection.result === "Rechazado")
+        // Solo las PO con alguna inspección rechazada.
+        .filter(row => row.index !== -1)
 
         // De la rechazada más antigua a la más reciente.
         .sort((a, b) => a.inspection.id - b.inspection.id)
@@ -310,7 +311,7 @@ function render_defects_table() {
         tr.appendChild(create_cell(inspection.defects ?? "—"));
 
         // Estado de su reinspección.
-        tr.appendChild(create_reinspection_cell(row.po_id, row.index));
+        tr.appendChild(create_reinspection_cell(row.po_id));
 
         // Botón ojo para ver los defectos registrados.
         const td_view = document.createElement("td");
@@ -1025,27 +1026,33 @@ function release_view_photos() {
 
 /* -------------------------------------  BLOQUE:  Reinspección ------------------------------------- */
 
-// Estado de la reinspección de una inspección rechazada (según la inspección que sigue).
-function get_reinspection_status(po_id, index) {
+// Estado de la reinspección de una PO (según su inspección más reciente).
+function get_reinspection_status(po_id) {
 
-    const next = (pos_inspections[po_id] ?? [])[Number(index) + 1];
+    const inspections = pos_inspections[po_id] ?? [];
+
+    // Posición de la primera inspección rechazada.
+    const first_rejected = inspections.findIndex(inspection => inspection.result === "Rechazado");
+
+    // La inspección más reciente de la PO.
+    const latest = inspections.at(-1);
 
     // Todavía no se manda a reinspeccionar.
-    if (!next) return { text: "Pendiente", class_name: "reins_pending" };
+    if (inspections.length - 1 <= first_rejected) return { text: "Pendiente", class_name: "reins_pending" };
 
     // Ya se asignó y falta su resultado.
-    if (next.result === "Pendiente") return { text: "En proceso", class_name: "reins_process" };
+    if (latest.result === "Pendiente") return { text: "En proceso", class_name: "reins_process" };
 
-    if (next.result === "Aceptado") return { text: "Finalizada", class_name: "reins_done" };
+    if (latest.result === "Aceptado") return { text: "Finalizada", class_name: "reins_done" };
 
     return { text: "Rechazada", class_name: "reins_rejected" };
 }
 
 
 // Celda de la columna Reinspección.
-function create_reinspection_cell(po_id, index) {
+function create_reinspection_cell(po_id) {
 
-    const status = get_reinspection_status(po_id, index);
+    const status = get_reinspection_status(po_id);
 
     const td = document.createElement("td");
     const span = document.createElement("span");
@@ -1109,7 +1116,7 @@ function update_reinspection_button() {
 
 
 // Abrir el modal Reinspección con la inspección seleccionada.
-function open_reinspection() {
+async function open_reinspection() {
 
     const selected = get_single_selected_defect();
 
@@ -1138,6 +1145,10 @@ function open_reinspection() {
         last.defects === null ? "—" : `${last.defects} encontrados`;
     document.getElementById("reins_prev_attempt").textContent = inspections.length;
     document.getElementById("reins_next_attempt").textContent = inspections.length + 1;
+    document.getElementById("reins_new_attempt").textContent = inspections.length + 1;
+
+    // Piezas de la PO (suma de XS a 4XL), para decidir la reinspección.
+    document.getElementById("reins_pieces").textContent = get_pos_quantity(po_id).toLocaleString("es-MX");
 
     // Defectos registrados de la inspección rechazada.
     render_reinspection_defects(last);
@@ -1151,17 +1162,14 @@ function open_reinspection() {
         "name_ins"
     );
 
-    // Inspector fijo: el mismo de la inspección rechazada (no se puede cambiar).
+    // Inspector: por defecto el de la inspección rechazada, pero se puede asignar otro.
+    if (pos_users.length === 0) await load_pos_users();
+
+    fill_select("reinspection_inspector", "Seleccione un inspector", pos_users, "id_user", "name_user");
+
     const inspector_select = document.getElementById("reinspection_inspector");
-
-    inspector_select.innerHTML = "";
-
-    const option = document.createElement("option");
-    option.value = last.id_inspector ?? "";
-    option.textContent = last.inspector ?? "—";
-
-    inspector_select.appendChild(option);
-    inspector_select.disabled = true;
+    inspector_select.disabled = false;
+    inspector_select.value = String(last.id_inspector ?? "");
 }
 
 
@@ -1261,13 +1269,14 @@ function set_reinspection_error(id_error, message) {
 
 
 // Crear la nueva inspección (intento siguiente) como Pendiente.
-function save_reinspection(form) {
+async function save_reinspection(form) {
 
     const po_id = form.dataset.idPo;
     const inspections = pos_inspections[po_id] ?? [];
     const last = inspections.at(-1);
 
     const type_select = document.getElementById("reinspection_type");
+    const inspector_select = document.getElementById("reinspection_inspector");
 
     // Limpiar errores anteriores.
     set_reinspection_error("error_reinspection_type", "");
@@ -1289,6 +1298,12 @@ function save_reinspection(form) {
         return;
     }
 
+    if (inspector_select.value === "") {
+        set_reinspection_error("error_reinspection_inspector", "Seleccione un inspector.");
+        inspector_select.focus();
+        return;
+    }
+
 
     /* ==========================================
        REGISTRAR LA REINSPECCIÓN
@@ -1298,11 +1313,33 @@ function save_reinspection(form) {
         item => String(item.id_ins_type) === type_select.value
     );
 
-    // El inspector es el mismo de la inspección rechazada.
-    const inspector = { id_user: last.id_inspector ?? null, name_user: last.inspector ?? "—" };
+    // Inspector elegido (puede ser otro distinto al de la inspección rechazada).
+    const inspector = {
+        id_user: inspector_select.value,
+        name_user: inspector_select.options[inspector_select.selectedIndex].text
+    };
+
+    // Crear la reinspección en ins_aqls (una fila nueva).
+    const button = document.getElementById("btn_save_reinspection");
+    if (button) button.disabled = true;
+
+    let id_ins_aql = null;
+
+    try {
+        id_ins_aql = await assign_inspection_in_db(
+            last.po_number, type_select.value, null, null, null, inspector.id_user
+        );
+    } catch (error) {
+        console.error("Error al guardar la reinspección:", error);
+        set_reinspection_error("error_reinspection_type", error.message);
+        return;
+    } finally {
+        if (button) button.disabled = false;
+    }
 
     inspections.push({
         id: next_inspection_id++,
+        id_ins_aql: id_ins_aql,
         po_id: po_id,
         po_number: last.po_number,
         created_at: get_pos_date(),
@@ -1327,6 +1364,13 @@ function save_reinspection(form) {
         result_date_time: null,
         id_aql: null
     });
+
+    // El inspector elegido queda como usuario asignado de la PO.
+    pos_assignments[po_id] = {
+        ...(pos_assignments[po_id] ?? {}),
+        id_user: String(inspector.id_user),
+        name_user: inspector.name_user
+    };
 
     // Actualizar el número de Defectos y la tabla.
     update_defects_badge();

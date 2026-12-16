@@ -56,99 +56,93 @@ let inspector_filter = "";
 let inspector_current = null;
 
 
-// DATOS DE EJEMPLO mientras no se conecta la base de datos.
-// Cuando exista la tabla de inspecciones, load_inspector_pos() traerá esto desde PHP con fetch.
-const INSPECTOR_SAMPLE_POS = [
-    {
-        id_inspection: 1,
-        po_number: "61998500",
-        id_ins_type: 1,
-        type_name: "AQL OUTBOUND INSPECTION - REGULAR ORDERS",
-        level: "GENERAL INSPECTION LEVEL I",
-        model: "MOD-101",
-        color: "Collegiate Navy",
-        quantity: 108,
-        min_box: 1,
-        max_box: 108,
-        state: "to_start",
-        started_at: null,
-        finished_at: null,
-        result: "Pendiente",
-        defects: null,
-        validations: {}
-    },
-    {
-        id_inspection: 2,
-        po_number: "65360060",
-        id_ins_type: 2,
-        type_name: "AQL OUTBOUND INSPECTION - JAPAN ORDERS",
-        level: "GENERAL INSPECTION LEVEL II",
-        model: "MOD-102",
-        color: "Team Royal Blue",
-        quantity: 99,
-        min_box: 209,
-        max_box: 307,
-        state: "to_start",
-        started_at: null,
-        finished_at: null,
-        result: "Pendiente",
-        defects: null,
-        validations: {}
-    }
-];
+// Armar las POs del inspector con la inspección más reciente de cada una (de la base de datos).
+// list_pos y list_inspections ya regresan solo las POs asignadas al usuario de la sesión.
+function build_inspector_pos() {
+
+    inspector_pos = Object.entries(pos_inspections)
+        .filter(([po_id, inspections]) => inspections.length > 0)
+        .map(function ([po_id, inspections]) {
+
+            const inspection = inspections.at(-1);
+            const quantities = get_pos_by_id(po_id)?.quantities ?? [];
+            const { min_box, max_box } = get_po_box_range(po_id);
+
+            // Estado según las horas guardadas.
+            const state = inspection.finished_at ? "finished" : (inspection.started_at ? "in_progress" : "to_start");
+
+            return {
+                id_inspection: po_id,
+                inspection: inspection,
+                po_number: inspection.po_number,
+                id_ins_type: inspection.id_ins_type,
+                type_name: inspection.type_name,
+                level: inspection.level,
+                model: quantities[2] ?? "—",
+                color: quantities[4] ?? "—",
+                quantity: get_pos_quantity(po_id),
+                min_box: min_box,
+                max_box: max_box,
+                state: state,
+                started_at: inspection.started_at,
+                finished_at: inspection.finished_at,
+                result: inspection.result ?? "Pendiente",
+                defects: inspection.defects,
+                validations: inspection.validations ?? {},
+                boxes: inspection.boxes ?? null
+            };
+        })
+        .sort((a, b) => Number(a.id_inspection) - Number(b.id_inspection));
+}
 
 
-// Cargar las POs asignadas.
-function load_inspector_pos() {
+// Cargar las POs asignadas desde la base de datos.
+async function load_inspector_pos() {
 
-    inspector_pos = INSPECTOR_SAMPLE_POS.map(item => ({ ...item, validations: { ...item.validations } }));
+    await load_inspections_from_db();
+
+    build_inspector_pos();
     render_inspector_pos();
 }
 
 
-/* ------------------------------------------------ BLOQUE: Fechas y cronómetro -------------------------------------------------------------- */
+// Volver a cargar todo de la base de datos (después de guardar).
+async function reload_inspector_pos() {
 
-// Fecha y hora con formato dd/mm/aaaa hh:mm.
-function format_inspector_date(timestamp) {
+    inspections_loaded = false;
+    Object.keys(pos_inspections).forEach(po_id => delete pos_inspections[po_id]);
 
-    if (!timestamp) return "—";
-
-    const date = new Date(timestamp);
-    const pad = value => String(value).padStart(2, "0");
-
-    return `${pad(date.getDate())}/${pad(date.getMonth() + 1)}/${date.getFullYear()} ` +
-        `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+    await load_inspector_pos();
 }
 
 
-// Tiempo transcurrido con formato hh:mm:ss.
-function format_elapsed(milliseconds) {
+// La inspección debe tener su fila en ins_aqls (las asignadas antes de guardar la PO todavía no la tienen).
+async function ensure_inspector_row(item) {
 
-    const seconds = Math.max(0, Math.floor(milliseconds / 1000));
-    const pad = value => String(value).padStart(2, "0");
+    if (item.inspection.id_ins_aql) return item.inspection.id_ins_aql;
 
-    return `${pad(Math.floor(seconds / 3600))}:${pad(Math.floor(seconds / 60) % 60)}:${pad(seconds % 60)}`;
+    const id_ins_aql = await assign_inspection_in_db(item.po_number, item.id_ins_type);
+
+    if (!id_ins_aql) throw new Error(`La PO ${item.po_number} todavía no está guardada en la base de datos.`);
+
+    item.inspection.id_ins_aql = id_ins_aql;
+    return id_ins_aql;
 }
 
+
+/* ------------------------------------------------ BLOQUE: Fechas -------------------------------------------------------------- */
 
 // Duración con formato "1 h 43 min".
-function format_duration(milliseconds) {
+function format_duration(start, end) {
+
+    const milliseconds = new Date(String(end).replace(" ", "T")) - new Date(String(start).replace(" ", "T"));
+    if (!Number.isFinite(milliseconds)) return "—";
 
     const minutes = Math.max(0, Math.round(milliseconds / 60000));
     const hours = Math.floor(minutes / 60);
 
     return hours > 0 ? `${hours} h ${minutes % 60} min` : `${minutes} min`;
 }
-
-
-// Actualizar los cronómetros cada segundo.
-setInterval(function () {
-
-    document.querySelectorAll(".inspector_timer [data-started]").forEach(function (element) {
-        element.textContent = format_elapsed(Date.now() - Number(element.dataset.started));
-    });
-
-}, 1000);
 
 
 
@@ -292,12 +286,9 @@ function create_inspector_card(item) {
     /* ----- En proceso ----- */
     if (item.state === "in_progress") {
 
-        // Hora de inicio y cronómetro.
+        // Hora de inicio.
         const timer = create_element("div", "inspector_timer");
-        const clock = create_element("strong", "", format_elapsed(Date.now() - item.started_at));
-        clock.dataset.started = item.started_at;
-        clock.setAttribute("aria-label", "Tiempo transcurrido");
-        timer.append(create_element("span", "", `Iniciada ${format_inspector_date(item.started_at)}`), clock);
+        timer.append(create_element("span", "", `Iniciada ${(item.started_at ? format_db_date_time(item.started_at) : "—")}`));
 
         // Resultado y Validaciones.
         const actions = create_element("div", "inspector_actions");
@@ -353,9 +344,9 @@ function create_inspector_card(item) {
 
         body.append(
             create_data_list([
-                ["Inicio", format_inspector_date(item.started_at)],
-                ["Fin", format_inspector_date(item.finished_at)],
-                ["Duración", format_duration(item.finished_at - item.started_at)],
+                ["Inicio", (item.started_at ? format_db_date_time(item.started_at) : "—")],
+                ["Fin", (item.finished_at ? format_db_date_time(item.finished_at) : "—")],
+                ["Duración", format_duration(item.started_at, item.finished_at)],
                 ["Cajas", item.boxes],
                 ["Resultado", result]
             ]),
@@ -377,15 +368,26 @@ function get_inspector_item(id) {
 
 /* ------------------------------------------------ BLOQUE: Iniciar y finalizar -------------------------------------------------------------- */
 
-// Iniciar PO: guardar la hora de inicio.
-function start_inspector_po(item) {
+// Iniciar PO: guardar la hora de inicio en la base de datos.
+async function start_inspector_po(item) {
 
     if (item.state !== "to_start") return;
 
-    item.state = "in_progress";
-    item.started_at = Date.now();
+    try {
 
-    render_inspector_pos();
+        const id_ins_aql = await ensure_inspector_row(item);
+        const result = await post_to_php("inspection_time", { id_ins_aql: id_ins_aql, step: "start" });
+
+        item.inspection.started_at = result.started_at;
+
+        build_inspector_pos();
+        render_inspector_pos();
+
+    } catch (error) {
+
+        console.error("Error al iniciar la PO:", error);
+        alert(`No se pudo iniciar la PO: ${error.message}`);
+    }
 }
 
 
@@ -400,17 +402,36 @@ function open_finish_po(item) {
 }
 
 
-// Finalizar PO: guardar la hora de fin.
-function finish_inspector_po() {
+// Finalizar PO: guardar la hora de fin en la base de datos.
+async function finish_inspector_po() {
 
     const item = inspector_current;
     if (!item || !can_finish(item)) return;
 
-    item.state = "finished";
-    item.finished_at = Date.now();
+    const button = document.getElementById("btn_confirm_finish");
+    if (button) button.disabled = true;
 
-    close_insp_modal("insp_finish_js");
-    render_inspector_pos();
+    try {
+
+        const result = await post_to_php("inspection_time", {
+            id_ins_aql: item.inspection.id_ins_aql,
+            step: "finish"
+        });
+
+        item.inspection.finished_at = result.finished_at;
+
+        close_insp_modal("insp_finish_js");
+        build_inspector_pos();
+        render_inspector_pos();
+
+    } catch (error) {
+
+        console.error("Error al finalizar la PO:", error);
+        alert(`No se pudo finalizar la PO: ${error.message}`);
+
+    } finally {
+        if (button) button.disabled = false;
+    }
 }
 
 
@@ -537,8 +558,8 @@ function evaluate_insp_result() {
 }
 
 
-// Guardar el resultado en la PO.
-function save_insp_result() {
+// Guardar el resultado en la base de datos (ins_aqls).
+async function save_insp_result() {
 
     const item = inspector_current;
     const result = evaluate_insp_result();
@@ -548,132 +569,57 @@ function save_insp_result() {
         return;
     }
 
-    item.result = result;
-    item.defects = Number(document.getElementById("insp_defects").value.trim());
-    item.load_size = insp_aql.load_size;
-    item.sample_size = String(item.type_name).includes("100%") ? Number(item.quantity) : Number(insp_aql.sample_size);
+    const defects = Number(document.getElementById("insp_defects").value.trim());
+    const button = document.getElementById("btn_save_insp_result");
+    if (button) button.disabled = true;
 
-    close_insp_modal("insp_result_js");
-    render_inspector_pos();
+    try {
+
+        const id_ins_aql = await ensure_inspector_row(item);
+
+        await post_to_php("save_inspection_result", {
+            number_po: item.po_number,
+            id_ins_type: Number(item.id_ins_type),
+            id_aql: Number(insp_aql.id_aql),
+            id_ins_aql: id_ins_aql,
+            result: result,
+            defects: defects
+        });
+
+        // Guardar también en la inspección en memoria (la usan Defectos y General).
+        Object.assign(item.inspection, {
+            result: result,
+            defects: defects,
+            id_aql: Number(insp_aql.id_aql),
+            load_size: insp_aql.load_size,
+            sample_size: String(item.type_name).includes("100%") ? Number(item.quantity) : Number(insp_aql.sample_size),
+            result_date_time: get_date_time()
+        });
+
+        close_insp_modal("insp_result_js");
+        build_inspector_pos();
+        render_inspector_pos();
+        update_defects_badge();
+
+    } catch (error) {
+
+        console.error("Error al guardar el resultado:", error);
+        alert(`No se pudo guardar el resultado: ${error.message}`);
+
+    } finally {
+        if (button) button.disabled = false;
+    }
 }
 
 
 
 /* ------------------------------------------------ BLOQUE: Validaciones -------------------------------------------------------------- */
 
-// COPIA de la lista de inspections.js (el inspector no carga ese archivo).
-// Si cambian los puntos, cambiarlos en los dos archivos (o pasarla a la base de datos).
-const VALIDATION_SECTIONS = [
-    {
-        title: "General",
-        items: [
-            { key: "fabric_approval", text: "Aprobación de tela" },
-            { key: "sealing_sample", text: "Muestra sellada" },
-            { key: "metal_detection", text: "Detección de metales" },
-            { key: "finished_goods_testing", text: "Pruebas de producto terminado" },
-            { key: "moisture_carton", text: "Control de humedad (caja)" },
-            { key: "moisture_garment", text: "Control de humedad (prenda)" }
-        ]
-    },
-    {
-        title: "Tela y arte",
-        items: [
-            { key: "color_shade", text: "Tono de color" },
-            { key: "handfeel", text: "Tacto de la tela" },
-            { key: "appearance", text: "Apariencia" },
-            { key: "print_decorations", text: "Estampado, bordado y decoraciones" }
-        ]
-    },
-    {
-        title: "Etiquetas",
-        items: [
-            { key: "fiber_content", text: "Contenido de fibra" },
-            { key: "care_instructions", text: "Instrucciones de cuidado" },
-            { key: "decorative_label", text: "Etiqueta decorativa" },
-            { key: "adicom_label", text: "Etiqueta Adicom" },
-            { key: "country_origin", text: "País de origen" },
-            { key: "size_key", text: "Etiqueta de talla" },
-            { key: "eight_flag_label", text: "Etiqueta de 8 banderas" },
-            { key: "additional_label", text: "Etiqueta adicional" }
-        ]
-    },
-    {
-        title: "Empacado",
-        items: [
-            { key: "shipping_mark", text: "Marca de envío" },
-            { key: "plastic_bag", text: "Bolsa de plástico" },
-            { key: "color_size_qty", text: "Color, talla y cantidad" },
-            { key: "hangtag", text: "Etiqueta colgante" }
-        ]
-    },
-    {
-        title: "Medidas",
-        items: [
-            { key: "measurements", text: "Medir mínimo 2 piezas por talla, según el procedimiento de inspección de adidas" }
-        ]
-    }
-];
-
-// Opciones de cada punto y su clase de color (colores de .btn_val_option en pos.css).
-const VALIDATION_OPTIONS = [
-    { value: "Conforme", class_name: "val_conform" },
-    { value: "No conforme", class_name: "val_nonconform" },
-    { value: "N/A", class_name: "val_na" }
-];
-
-const VALIDATION_TOTAL = VALIDATION_SECTIONS.reduce((sum, section) => sum + section.items.length, 0);
+// La lista de puntos (VALIDATION_SECTIONS, VALIDATION_OPTIONS, VALIDATION_TOTAL) y parse_boxes
+// vienen de inspections.js, que se carga antes de este archivo.
 
 // Respuestas mientras se edita el modal (para poder cancelar).
 let insp_answers = {};
-
-
-// Leer las cajas escritas ("1, 5, 12-14").
-// Regresa { boxes: [1, 5, 12, 13, 14], text: "1, 5, 12-14" } o { error: "mensaje" }.
-function parse_boxes(text, min_box = null, max_box = null) {
-
-    const parts = String(text ?? "").split(/[,\s]+/).filter(part => part !== "");
-
-    if (parts.length === 0) return { error: "Escribe la caja o cajas que inspeccionaste." };
-
-    const boxes = new Set();
-
-    for (const part of parts) {
-
-        const match = part.match(/^(\d+)(?:-(\d+))?$/);
-
-        if (!match) return { error: `"${part}" no es válido. Usa números separados por coma o un rango con guion (12-14).` };
-
-        const start = Number(match[1]);
-        const end = Number(match[2] ?? match[1]);
-
-        if (start < 1 || end < start) return { error: `El rango "${part}" no es válido.` };
-
-        if ((min_box !== null && start < min_box) || (max_box !== null && end > max_box)) {
-            return { error: `La caja ${part} no pertenece a esta PO (cajas ${min_box} a ${max_box}).` };
-        }
-
-        if (end - start > 5000) return { error: `El rango "${part}" es demasiado grande.` };
-
-        for (let box = start; box <= end; box++) boxes.add(box);
-    }
-
-    // Volver a escribirlas ordenadas y juntando rangos: 1, 5, 12-14.
-    const sorted = [...boxes].sort((a, b) => a - b);
-    const ranges = [];
-
-    sorted.forEach(function (box) {
-
-        const last = ranges[ranges.length - 1];
-
-        if (last && box === last[1] + 1) last[1] = box;
-        else ranges.push([box, box]);
-    });
-
-    return {
-        boxes: sorted,
-        text: ranges.map(([start, end]) => start === end ? `${start}` : `${start}-${end}`).join(", ")
-    };
-}
 
 
 // Revisar las cajas escritas y mostrar la ayuda debajo del campo. Regresa el resultado de parse_boxes.
@@ -789,8 +735,8 @@ function update_insp_val_count() {
 }
 
 
-// Guardar las respuestas en la PO.
-function save_insp_validations() {
+// Guardar las respuestas en la base de datos (validations) y las cajas en ins_aqls.
+async function save_insp_validations() {
 
     const item = inspector_current;
     if (!item) return;
@@ -803,12 +749,51 @@ function save_insp_validations() {
         return;
     }
 
-    item.boxes = boxes?.text ?? null;
-    item.boxes_count = boxes?.boxes.length ?? 0;
-    item.validations = { ...insp_answers };
+    // Respuesta de cada punto: clave, categoría, descripción y opción.
+    const answers = [];
 
-    close_insp_modal("insp_validations_js");
-    render_inspector_pos();
+    VALIDATION_SECTIONS.forEach(function (section) {
+        section.items.forEach(function (point) {
+
+            const option = insp_answers[point.key];
+
+            if (option) {
+                answers.push({ key: point.key, category: section.title, description: point.text, option: option });
+            }
+        });
+    });
+
+    const button = document.getElementById("btn_save_insp_validations");
+    if (button) button.disabled = true;
+
+    try {
+
+        const id_ins_aql = await ensure_inspector_row(item);
+
+        await post_to_php("save_validations", {
+            id_ins_aql: id_ins_aql,
+            answers: answers,
+            boxes: boxes?.text ?? ""
+        });
+
+        Object.assign(item.inspection, {
+            validations: { ...insp_answers },
+            boxes: boxes?.text ?? null,
+            boxes_count: boxes?.boxes.length ?? 0
+        });
+
+        close_insp_modal("insp_validations_js");
+        build_inspector_pos();
+        render_inspector_pos();
+
+    } catch (error) {
+
+        console.error("Error al guardar las validaciones:", error);
+        alert(`No se pudieron guardar las validaciones: ${error.message}`);
+
+    } finally {
+        if (button) button.disabled = false;
+    }
 }
 
 
@@ -923,19 +908,97 @@ document.addEventListener("keydown", function (event) {
 const option_my_pos = document.getElementById("option_my_pos");
 const my_pos_content = document.getElementById("module_content").innerHTML;
 
+
+// Marcar la opción elegida en el panel.
+function mark_inspector_option(option) {
+
+    document.querySelectorAll(".option_menu").forEach(item => {
+        item.classList.remove("activo");
+        item.removeAttribute("aria-current");
+    });
+
+    if (option) {
+        option.classList.add("activo");
+        option.setAttribute("aria-current", "page");
+    }
+}
+
+
 option_my_pos.addEventListener("click", function (ev) {
     ev.preventDefault();
 
-    // Volver a mostrar Mis POs (por si se abrió Mi Perfil).
+    // Volver a mostrar Mis POs (por si se abrió otro módulo).
     document.getElementById("module_content").innerHTML = my_pos_content;
     document.getElementById("module_name").textContent = "Mis POs";
-    option_my_pos.classList.add("activo");
+    mark_inspector_option(option_my_pos);
 
     // Mantener el filtro elegido.
     document.querySelectorAll(".btn_inspector_filter")
         .forEach(button => button.setAttribute("aria-pressed", String(button.dataset.filter === inspector_filter)));
 
+    // Con los cambios hechos en Defectos o General.
+    build_inspector_pos();
     render_inspector_pos();
+});
+
+
+/* ---------------------------------------- FUNCION CARGAR MODULO -------------------------------------------------------------- */
+
+// Cargar un archivo HTML (el mismo del administrador) dentro del Dashboard y actualizar la ruta.
+async function load_module(file, name, option) {
+
+    // no-store: siempre traer la versión más nueva del archivo.
+    const res = await fetch(file, { cache: "no-store" });
+
+    if (!res.ok) {
+        throw new Error(`No se encontró ${file} (${res.status})`);
+    }
+
+    document.getElementById("module_content").innerHTML = await res.text();
+    document.getElementById("module_name").textContent = name;
+
+    mark_inspector_option(option);
+}
+
+
+/* ---------------------------------------- OPCION DEFECTOS -------------------------------------------------------------- */
+
+const option_defects = document.getElementById("option_defects");
+
+option_defects.addEventListener("click", async function (ev) {
+    ev.preventDefault();
+
+    try {
+        await load_module("defects.html", "Defectos", option_defects);
+
+        // La reinspección solo la asigna el administrador.
+        document.getElementById("btn_reinspection")?.remove();
+
+        // Dibujar la tabla de rechazadas (solo sus POs).
+        await init_defects_module();
+
+    } catch (error) {
+        console.error("Error al cargar Defectos:", error);
+    }
+});
+
+
+/* ---------------------------------------- OPCION GENERAL -------------------------------------------------------------- */
+
+const option_general = document.getElementById("option_general");
+
+option_general.addEventListener("click", async function (ev) {
+    ev.preventDefault();
+
+    try {
+        await load_module("general.html", "General", option_general);
+
+        // Llenar el select con sus inspecciones y las fotos.
+        await init_general_module();
+
+    } catch (error) {
+        console.error("Error al cargar General:", error);
+    }
 });
 
 
@@ -960,7 +1023,7 @@ document.getElementById("option_profile").addEventListener("click", function (ev
         document.getElementById("rol_dash").textContent;
 
     document.getElementById("module_name").textContent = "Mi Perfil";
-    option_my_pos.classList.remove("activo");
+    mark_inspector_option(null);
 });
 
 

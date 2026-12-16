@@ -25,11 +25,6 @@
         <!-- Título del programa -->
         <section class="program_info">
             <div class="program_title">
-                <img
-                    src="../img/controlix.png"
-                    alt="Logo"
-                    class="controlix_logo">
-
                     <h1>Controlix</h1>
             </div> 
         </section>
@@ -42,27 +37,28 @@
             </h2>
 
             <p class="recover_text">
-                Ingrese el correo electrónico asociado a su cuenta.
+                Ingrese su usuario. Se avisará al administrador para que le asigne una nueva contraseña.
             </p>
 
 
             <form id="form_recover">
 
-                <!-- Correo -->
+                <!-- Usuario -->
                 <div class="form_group">
 
-                    <label for="correo">
-                        Correo electrónico:
+                    <label for="user_recover">
+                        Usuario:
                     </label>
 
                     <div class="input_container">
-                        <i class="bi bi-envelope-fill"></i>
+                        <i class="bi bi-person-fill"></i>
 
                         <input
-                            type="email"
-                            id="correo"
-                            name="correo"
-                            placeholder="Ingrese su correo"
+                            type="text"
+                            id="user_recover"
+                            name="user_recover"
+                            placeholder="Ingrese su usuario"
+                            autocomplete="username"
                             required>
 
                     </div>
@@ -72,7 +68,8 @@
                 <!-- Botón -->
                 <button
                     type="submit"
-                    class="contact_button">
+                    class="contact_button"
+                    id="btn_recover">
                     Recuperar
                 </button>
 
@@ -95,11 +92,44 @@
 
         form.addEventListener(
             "submit",
-            function(event) {
+            async function(event) {
                 event.preventDefault();
-                alert(
-                    "Por favor, comuníquese con un administrador de TI para proporcionarle una nueva contraseña."
-                );
+
+                const user = document.getElementById("user_recover").value.trim();
+                const button = document.getElementById("btn_recover");
+
+                if (user === "") {
+                    alert("Ingrese su usuario.");
+                    return;
+                }
+
+                // Evitar que se mande dos veces mientras se envía el correo
+                button.disabled = true;
+
+                try {
+
+                    // Pedir al servidor que mande el correo al administrador
+                    const response = await fetch("../php/login.php?action=recover", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ user: user })
+                    });
+
+                    const result = await response.json().catch(() => null);
+
+                    if (!response.ok || !result?.success) {
+                        throw new Error(result?.message || "No se pudo enviar la solicitud.");
+                    }
+
+                    alert(result.message);
+                    window.location.href = "login.html";
+
+                } catch (error) {
+                    alert(error.message);
+
+                } finally {
+                    button.disabled = false;
+                }
             }
         );
     </script>

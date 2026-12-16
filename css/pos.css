@@ -1252,31 +1252,6 @@
     font-weight: 600;
 }
 
-/* Contenedor de etiquetas */
-.inspection_po_list {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    max-height: 120px;
-    overflow-y: auto;
-    margin: 0;
-    padding: 10px 12px;
-    list-style: none;
-    background-color: #f1f5f9;
-    border: 1px solid #cbd5e1;
-    border-radius: 6px;
-}
-
-/* Etiqueta de cada PO */
-.inspection_po_list li {
-    padding: 5px 12px;
-    border-radius: 20px;
-    background-color: #cfe2ff;
-    color: #084298;
-    font-size: 13px;
-    font-weight: 600;
-}
-
 
 
 /* Resultado de la evaluación AQL */
@@ -1320,133 +1295,6 @@
     border-color: #ffe69c;
     color: #856404;
 }
-
-
-
-/* ------------------------------- BLOQUE: MODAL ASIGNAR USUARIO  --------------------------- */
-.assign_user_modal {
-    background: #ffffff;
-    width: 100%;
-    max-width: 700px;
-    max-height: 90vh;
-    overflow-y: auto;
-    border-radius: 12px;
-    box-shadow: 0 8px 25px rgba(0, 0, 0, 0.15);
-}
-
-
-/* Formulario */
-
-#form_assign_user {
-    padding: 25px;
-}
-
-.assign_user_bulk {
-    display: flex;
-    align-items: center;
-    gap: 15px;
-    margin-bottom: 25px;
-    flex-wrap: wrap;
-}
-
-.assign_user_bulk label {
-    font-weight: 600;
-    color: #142b49;
-    white-space: nowrap;
-}
-
-#bulk_user {
-    flex: 1;
-    min-width: 180px;
-    padding: 10px;
-    border: 1px solid #cbd5e1;
-    border-radius: 6px;
-    color: #334155;
-}
-
-#btn_apply_user {
-    background: #0866e9;
-    color: #ffffff;
-    border: none;
-    padding: 11px 18px;
-    border-radius: 6px;
-    font-weight: 600;
-    cursor: pointer;
-}
-
-#btn_apply_user i {
-    margin-right: 7px;
-}
-
-#btn_apply_user:hover {
-    background: #0754c1;
-}
-
-/* ----- Tabla ----- */
-
-.assign_user_table_scroll {
-    width: 100%;
-    overflow-x: auto;
-}
-
-.assign_user_table {
-    width: 100%;
-    min-width: 400px;
-    border-collapse: collapse;
-    font-size: 14px;
-}
-
-.assign_user_table th {
-    background: #142b49;
-    color: #ffffff;
-    padding: 13px 10px;
-    text-align: center;
-}
-
-.assign_user_table td {
-    padding: 10px;
-    border-bottom: 1px solid #dbe4ef;
-    text-align: center;
-    color: #142b49;
-}
-
-.assign_user_table tbody tr:nth-child(even) {
-    background: #eaf2ff;
-}
-
-.assign_user_table input[type="checkbox"] {
-    width: 17px;
-    height: 17px;
-    accent-color: #0866e9;
-    cursor: pointer;
-}
-
-.assign_user_table select {
-    width: 100%;
-    min-width: 145px;
-    padding: 8px;
-    border: 1px solid #cbd5e1;
-    border-radius: 6px;
-    background: #ffffff;
-    color: #142b49;
-}
-
-/* ----- Botones ----- */
-
-#btn_save_assign_user {
-    border: none;
-    border-radius: 6px;
-    padding: 11px 20px;
-    font-weight: 600;
-    cursor: pointer;
-    background: #142b49;
-    color: #ffffff;
-}
-
-#btn_save_assign_user:hover {
-    background: #2454a6;
-}
-
 
 
 
@@ -1904,7 +1752,7 @@
 
 .reinspection_previous_data {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 2fr) repeat(3, minmax(0, 1fr));
     gap: 10px;
     margin: 0;
     font-size: 13px;
@@ -2090,6 +1938,33 @@
 .pos_tools_filters.defects_filters {
     grid-template-columns:
         minmax(0, 1.5fr) minmax(0, 1fr) auto auto;
+}
+
+/* Po's: buscador, filtros y botón Asignar en una sola fila */
+.pos_tools_filters.pos_filters_assign {
+    grid-template-columns:
+        minmax(0, 1.7fr) repeat(3, minmax(0, 1fr)) auto;
+}
+
+/* Botón Asignar PO: el más importante del módulo */
+#btn_type_ins {
+    min-width: 170px;
+    font-size: 15px;
+    background: #0866e9;
+    border: none;
+    color: #ffffff;
+    box-shadow: 0 4px 12px rgba(8, 102, 233, 0.35);
+    transition: background-color 0.2s, box-shadow 0.2s, transform 0.2s;
+}
+
+#btn_type_ins i {
+    font-size: 18px;
+}
+
+#btn_type_ins:hover {
+    background: #0754c1;
+    box-shadow: 0 6px 16px rgba(8, 102, 233, 0.45);
+    transform: translateY(-1px);
 }
 
 /* Botón Registrar defectos más largo */
@@ -2443,7 +2318,8 @@
 /* Pantallas medianas */
 @media (max-width: 1100px) {
 
-    .pos_tools_filters {
+    .pos_tools_filters,
+    .pos_tools_filters.pos_filters_assign {
         grid-template-columns:
             repeat(4, minmax(0, 1fr));
     }
@@ -2456,7 +2332,8 @@
 /* Pantallas pequeñas */
 @media (max-width: 700px) {
 
-    .pos_tools_filters {
+    .pos_tools_filters,
+    .pos_tools_filters.pos_filters_assign {
         grid-template-columns:
             repeat(2, minmax(0, 1fr));
     }
@@ -2481,7 +2358,8 @@
 @media (max-width: 480px) {
 
     .pos_tools_filters,
-    .pos_tools_filters.defects_filters {
+    .pos_tools_filters.defects_filters,
+    .pos_tools_filters.pos_filters_assign {
         grid-template-columns: 1fr;
     }
 
@@ -2857,4 +2735,227 @@
 
 .calendar_footer .calendar_today_btn:hover {
     background-color: #00529b;
+}
+
+
+/* ===================================================================================================== */
+/* -------------------- Asignar PO: cantidad por PO (Total o Parcial) -------------------- */
+/* ===================================================================================================== */
+
+/* Modal más ancho para que quepa la tablita (con #assign_ins_js para ganarle al estilo de 480px) */
+#assign_ins_js .pos_modal_css.assign_po_modal {
+    width: 95%;
+    max-width: 1000px;
+    padding: 30px 35px;
+}
+
+/* Barra "Aplicar a las marcadas" en una sola línea */
+#form_assign_ins .qty_bulk select {
+    flex: 1;
+    width: auto;
+    min-width: 170px;
+}
+
+#form_assign_ins .qty_bulk input {
+    width: 110px;
+}
+
+/* Columnas de la tablita */
+#form_assign_ins .qty_table th:nth-child(1) { width: 45px; }
+#form_assign_ins .qty_table th:nth-child(2) { width: 110px; }
+#form_assign_ins .qty_table th:nth-child(3) { width: 90px; }
+#form_assign_ins .qty_table th:nth-child(5) { width: 100px; }
+#form_assign_ins .qty_table th:nth-child(6) { width: 110px; }
+#form_assign_ins .qty_table th:nth-child(7) { width: 260px; }
+
+/* Los checkbox no ocupan todo el ancho */
+#form_assign_ins input[type="checkbox"] {
+    width: 17px;
+    height: 17px;
+    padding: 0;
+}
+
+.qty_bulk {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    margin-bottom: 10px;
+    background: #eaf2ff;
+    border-radius: 8px;
+    flex-wrap: wrap;
+}
+
+.qty_bulk span {
+    font-size: 14px;
+    font-weight: 600;
+    color: #142b49;
+    white-space: nowrap;
+}
+
+#bulk_qty_user,
+#bulk_qty_type {
+    flex: 1;
+    min-width: 150px;
+    padding: 8px;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    background: #ffffff;
+    color: #142b49;
+}
+
+#bulk_qty_parts {
+    width: 80px;
+    padding: 8px;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    color: #142b49;
+}
+
+#bulk_qty_parts:disabled {
+    background: #f1f5f9;
+    cursor: not-allowed;
+}
+
+#btn_apply_qty {
+    background: #0866e9;
+    color: #ffffff;
+    border: none;
+    padding: 9px 16px;
+    border-radius: 6px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+#btn_apply_qty:hover {
+    background: #0754c1;
+}
+
+/* ----- Tabla ----- */
+
+.qty_table_scroll {
+    width: 100%;
+    max-height: 340px;
+    overflow: auto;
+}
+
+.qty_table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 14px;
+}
+
+.qty_table th {
+    position: sticky;
+    top: 0;
+    background: #142b49;
+    color: #ffffff;
+    padding: 10px;
+    text-align: center;
+}
+
+.qty_table td {
+    padding: 8px 10px;
+    border-bottom: 1px solid #dbe4ef;
+    text-align: center;
+    color: #142b49;
+}
+
+.qty_table tbody tr:nth-child(even) {
+    background: #eaf2ff;
+}
+
+.qty_table input[type="checkbox"],
+.qty_table th input[type="checkbox"] {
+    width: 17px;
+    height: 17px;
+    padding: 0;
+    accent-color: #0866e9;
+    cursor: pointer;
+}
+
+.qty_table select,
+.qty_table input:not([type="checkbox"]) {
+    width: 100%;
+    padding: 7px 8px;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    background: #ffffff;
+    color: #142b49;
+}
+
+.qty_table input:not([type="checkbox"]):disabled {
+    background: #f1f5f9;
+    cursor: not-allowed;
+}
+
+/* Nombre del inspector en la tablita */
+.qty_table td.qty_row_user {
+    font-weight: 600;
+    text-align: left;
+}
+
+/* Fila con datos incompletos al guardar */
+.qty_table tr.invalid select,
+.qty_table tr.invalid input:not(:disabled) {
+    border-color: #dc3545;
+}
+
+/* Cantidad, particiones y tipo de inspección en texto */
+.qty_table td.qty_row_type,
+.qty_table td.qty_row_parts,
+.qty_table td.qty_row_inspection {
+    font-weight: 600;
+}
+
+.qty_table td.qty_row_inspection {
+    font-size: 13px;
+    text-align: left;
+}
+
+/* Fila incompleta: inspector y cantidad en rojo */
+.qty_table tr.invalid td.qty_row_user,
+.qty_table tr.invalid td.qty_row_type,
+.qty_table tr.invalid td.qty_row_parts,
+.qty_table tr.invalid td.qty_row_inspection {
+    color: #dc3545;
+}
+
+@media (max-width: 700px) {
+
+    #form_assign_ins .qty_bulk select,
+    #form_assign_ins .qty_bulk input {
+        flex: 1 1 100%;
+        width: 100%;
+    }
+}
+
+
+
+
+/* ----- Reinspección: nueva inspección con tipo e inspector lado a lado ----- */
+.reinspection_new_title {
+    margin: 4px 0 -6px;
+    color: #142b49;
+    font-size: 15px;
+    font-weight: 600;
+}
+
+.reinspection_fields {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+}
+
+/* Modal un poco más ancho para que quepan los dos campos */
+#reinspection_js .pos_modal_css {
+    max-width: 760px;
+}
+
+@media (max-width: 700px) {
+
+    .reinspection_fields,
+    .reinspection_previous_data {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
 }

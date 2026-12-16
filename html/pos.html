@@ -45,7 +45,7 @@
 
     <!--------------- BLOQUE: Buscador, filtros y botones de asignación   ---------------------->
     <div class="pos_tools">
-        <div class="pos_tools_filters">
+        <div class="pos_tools_filters pos_filters_assign">
 
             <!-- Buscador de artículos -->
             <div class="pos_search">
@@ -97,21 +97,11 @@
                     </select>
                 </div>
             </div>
-        </div>
 
-        <!---------------------- Botones de asignación ---------------------->
-        <div class="pos_assign">
-
-            <!-- Asignar inspección -->
+            <!-- Asignar PO: inspector, tipo de inspección y cantidad -->
             <button type="button" id="btn_type_ins" class="pos_assign_btn pos_type_inspection">
                 <i class="bi bi-clipboard-check"></i>
-                Asignar inspección
-            </button>
-
-            <!-- Asignar usuario -->
-            <button type="button" id="btn_assign_user" class="pos_assign_btn pos_assign_user">
-                <i class="bi bi-person-plus-fill"></i>
-                Asignar usuario
+                Asignar PO
             </button>
         </div>
     </div>
@@ -727,11 +717,11 @@
     <!-------------------------------------------------------------------------------------------------------- -->
     <div id="assign_ins_js" class="pos_modal_overlay" hidden>
 
-        <div class="pos_modal_css" role="dialog" aria-modal="true" aria-labelledby="assign_ins_title">
+        <div class="pos_modal_css assign_po_modal" role="dialog" aria-modal="true" aria-labelledby="assign_ins_title">
 
             <!-- Encabezado -->
             <div class="pos_modal_header">
-                <h2 id="assign_ins_title">Asignar inspección</h2>
+                <h2 id="assign_ins_title">Asignar PO</h2>
 
                 <button type="button" class="pos_modal_close btn_x_modal" aria-label="Cerrar ventana">
                     <i class="bi bi-x-lg"></i>
@@ -740,16 +730,6 @@
 
             <!-- Formulario -->
             <form id="form_assign_ins" novalidate>
-
-                <!-- PO seleccionadas -->
-                <div class="pos_form_group">
-                    <span class="inspection_po_label">
-                        PO seleccionadas (<span id="inspection_po_count">0</span>)
-                    </span>
-
-                    <!-- Una etiqueta por PO -->
-                    <ul id="inspection_po_list" class="inspection_po_list"></ul>
-                </div>
 
                 <!-- Tipo de inspección -->
                 <div class="pos_form_group">
@@ -764,78 +744,61 @@
                     <small id="error_inspection_type" class="field_error" hidden></small>
                 </div>
 
+                <!-- Inspector y cantidad por PO: Total o Parcial (con sus particiones) -->
+                <div class="pos_form_group">
+                    <span class="inspection_po_label">
+                        Usuario y cantidad por PO (<span id="inspection_po_count">0</span>)
+                    </span>
+
+                    <!-- Aplicar el mismo inspector o la misma cantidad a las PO marcadas -->
+                    <div class="qty_bulk">
+                        <span>Aplicar a las marcadas:</span>
+
+                        <select id="bulk_qty_user" aria-label="Inspector para las PO marcadas">
+                            <option value="">Inspector</option>
+                        </select>
+
+                        <select id="bulk_qty_type" aria-label="Cantidad para las PO marcadas">
+                            <option value="">Cantidad</option>
+                            <option value="Total">Total</option>
+                            <option value="Parcial">Parcial</option>
+                            <option value="clear">— Quitar cantidad —</option>
+                        </select>
+
+                        <input type="text" id="bulk_qty_parts" inputmode="numeric" autocomplete="off"
+                            placeholder="Partes" aria-label="Particiones para las PO marcadas" disabled>
+
+                        <button type="button" id="btn_apply_qty">Aplicar</button>
+                    </div>
+
+                    <!-- Una fila por PO (la llena el JS) -->
+                    <div class="qty_table_scroll">
+                        <table class="qty_table">
+                            <thead>
+                                <tr>
+                                    <th scope="col">
+                                        <input type="checkbox" id="select_all_qty" checked aria-label="Marcar todas las PO">
+                                    </th>
+                                    <th scope="col">PO</th>
+                                    <th scope="col">Piezas</th>
+                                    <th scope="col">Usuario <span class="pos_required">*</span></th>
+                                    <th scope="col">Cantidad <span class="pos_required">*</span></th>
+                                    <th scope="col">Particiones</th>
+                                    <th scope="col">Inspección</th>
+                                </tr>
+                            </thead>
+
+                            <tbody id="inspection_qty_body"></tbody>
+                        </table>
+                    </div>
+
+                    <small id="error_inspection_quantity" class="field_error" hidden></small>
+                </div>
+
                 <!-- Botones -->
                 <div class="btns_po">
                     <button type="button" class="btn_cancel_po">Cancelar</button>
                     <button type="submit" id="btn_save_inspection">Guardar</button>
-                </div>
-            </form>
-        </div>
-    </div>
-
-
-
-    <!-------------------------------------------------------------------------------------------------------- -->
-    <!------------------------------- BLOQUE: Botón Asignar Usuario   --------------------------------------- -->
-    <!-------------------------------------------------------------------------------------------------------- -->
-    <div id="asing_user_js" class="pos_modal_overlay" hidden>
-
-        <div class="assign_user_modal" role="dialog" aria-modal="true" aria-labelledby="assign_user_title">
-
-            <!-- Encabezado -->
-            <div class="pos_modal_header">
-                <h2 id="assign_user_title">Asignar usuario</h2>
-
-                <button type="button" class="btn_x_modal" aria-label="Cerrar ventana">
-                    <i class="bi bi-x-lg"></i>
-                </button>
-            </div>
-
-            <!-- Formulario -->
-            <form id="form_assign_user" novalidate>
-
-                <!-- Asignación masiva -->
-                <div class="assign_user_bulk">
-
-                    <label for="bulk_user">Asignación masiva:</label>
-
-                    <select id="bulk_user">
-                        <option value="">Seleccione un usuario</option>
-                    </select>
-
-                    <button type="button" id="btn_apply_user">
-                        <i class="bi bi-person-plus-fill"></i>
-                        Aplicar
-                    </button>
-                </div>
-
-                <!-- Tabla de PO -->
-                <div class="assign_user_table_scroll">
-                    <table class="assign_user_table">
-
-                        <thead>
-                            <tr>
-                                <th>
-                                    <input type="checkbox" id="select_all_assign" aria-label="Seleccionar todas las PO">
-                                </th>
-                                <th>PO</th>
-                                <th>Model #</th>
-                                <th>Art #</th>
-                                <th>Color</th>
-                                <th>Usuario asignado</th>
-                            </tr>
-                        </thead>
-
-                        <tbody id="assign_user_table_body">
-                            <!-- Las filas se cargarán con JavaScript -->
-                        </tbody>
-                    </table>
-                </div>
-
-                <!-- Botones -->
-                <div class="btns_po">
-                    <button type="button" class="btn_cancel_po">Cancelar</button>
-                    <button type="submit" id="btn_save_assign_user">Guardar asignación</button>
                 </div>
             </form>
         </div>

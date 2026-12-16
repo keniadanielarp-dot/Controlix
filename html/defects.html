@@ -342,11 +342,22 @@
                             <dt>Intento</dt>
                             <dd id="reins_prev_attempt"></dd>
                         </div>
+                        <div>
+                            <dt>Piezas</dt>
+                            <dd id="reins_pieces"></dd>
+                        </div>
                     </dl>
 
                     <!-- Defectos registrados de la inspección rechazada (los arma el JS) -->
                     <div id="reins_prev_defect_list" class="reinspection_defects"></div>
                 </div>
+
+                <!-- Nueva inspección: tipo e inspector lado a lado -->
+                <h3 class="reinspection_new_title">
+                    Nueva inspección (intento <span id="reins_new_attempt"></span>)
+                </h3>
+
+                <div class="reinspection_fields">
 
                 <!-- Tipo de reinspección -->
                 <div class="pos_form_group">
@@ -372,6 +383,7 @@
                     </select>
 
                     <small id="error_reinspection_inspector" class="field_error" hidden></small>
+                </div>
                 </div>
 
                 <!-- Nota -->

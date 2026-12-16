@@ -2,19 +2,14 @@
 
 // Este archivo usa variables y funciones de pos.js (pos_inspections, get_pos_by_id,
 // get_pos_quantity, get_date_time), de inspections.js (VALIDATION_SECTIONS)
-// y de general.js (pos_evidence, get_po_evidence), por eso se carga DESPUÉS de esos archivos en dashboard_admin.html.
+// y de general.js (EVIDENCE_LABELS, get_po_evidence, get_po_evidence_date), por eso se carga DESPUÉS de esos archivos en dashboard_admin.html.
 
 
-// Nombre de cada renglón de evidencias (General).
-const EVIDENCE_LABELS = {
-    measures_photo: "Foto de medidas",
-    china_hangtag: "Etiqueta colgante China",
-    special_packaging: "Foto de empaque especial",
-    compare_sample: "Comparar muestra vs. producto real",
-    defect_photo: "Foto del defecto",
-    exceptional_approval: "Aprobación de desarrollo excepcional vs. producto real",
-    others: "Otros"
-};
+// Logo del reporte (carpeta img/).
+const SUMMARY_LOGO_PATH = "/sistema_calidad/img/Myr.jpg";
+
+// Logo convertido a texto (data URL) para que también se vea al descargar el reporte.
+let summary_logo_src = SUMMARY_LOGO_PATH;
 
 // PO elegida en el select.
 let summary_po_id = null;
@@ -32,11 +27,42 @@ function get_summary_po_number(po_id) {
 }
 
 
+// Convertir el logo a data URL (una sola vez). Si no se encuentra, se usa la ruta normal.
+async function load_summary_logo() {
+
+    if (summary_logo_src.startsWith("data:")) return;
+
+    try {
+
+        const response = await fetch(SUMMARY_LOGO_PATH, { cache: "no-store" });
+
+        if (!response.ok) {
+            throw new Error(`El servidor respondió ${response.status} (${response.statusText})`);
+        }
+
+        const blob = await response.blob();
+
+        summary_logo_src = await new Promise(function (resolve, reject) {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result);
+            reader.onerror = () => reject(reader.error);
+            reader.readAsDataURL(blob);
+        });
+
+    } catch (error) {
+        console.error(`No se pudo cargar el logo del reporte (${SUMMARY_LOGO_PATH}):`, error);
+    }
+}
+
+
 // Preparar la opción Resumen al abrirla.
 async function init_summary_module() {
 
     // Traer las inspecciones guardadas (después de F5 o de iniciar sesión).
     await load_inspections_from_db();
+
+    // Preparar el logo del reporte.
+    await load_summary_logo();
 
     const select = document.getElementById("summary_po");
     if (!select) return;
@@ -139,6 +165,25 @@ function summary_photo_url(file, path) {
 }
 
 
+// Cantidad de la PO: "Total" o "Parcial (3 particiones)" (se elige en Po's al asignar la inspección).
+function get_summary_quantity_type(po_id) {
+
+    const qty_type = pos_qty_types[po_id];
+    if (!qty_type) return "—";
+
+    const parts = pos_qty_parts[po_id];
+    return qty_type === "Parcial" && parts ? `Parcial (${parts} particiones)` : qty_type;
+}
+
+
+// Cajas inspeccionadas de la inspección más reciente que las tenga (se capturan en Validaciones).
+function get_summary_boxes(inspections) {
+
+    const inspection = [...inspections].reverse().find(item => item.boxes);
+    return inspection ? inspection.boxes : null;
+}
+
+
 // Clase de color según el resultado.
 function summary_result_class(result) {
     return result === "Aceptado" ? "accepted" : result === "Rechazado" ? "rejected" : "pending";
@@ -219,7 +264,6 @@ function build_summary_html(po_id) {
 
     const record = get_pos_by_id(po_id);
     const quantities = record?.quantities ?? [];
-    const generated_by = document.getElementById("name_profile")?.textContent ?? "";
 
     const po_number = get_summary_po_number(po_id);
     const inspections = get_summary_inspections(po_id);
@@ -235,7 +279,7 @@ function build_summary_html(po_id) {
                 <td>${index + 1}${inspection.is_reinspection ? ' <span class="tag">Reinspección</span>' : ""}</td>
                 <td>${escape_html(inspection.type_name)}</td>
                 <td>${escape_html(inspection.inspector)}</td>
-                <td>${escape_html(inspection.date_time)}</td>
+                <td>${escape_html(get_date_only(inspection.date_time))}</td>
                 <td><span class="status ${summary_result_class(inspection.result)}">${escape_html(inspection.result)}</span></td>
                 <td>${escape_html(inspection.defects ?? "—")}</td>
             </tr>`).join("")}</tbody>
@@ -253,7 +297,7 @@ function build_summary_html(po_id) {
                 ${summary_field("Inspector", inspection.inspector)}
             </div>
             <div>
-                ${summary_field("Fecha de asignación", inspection.date_time)}
+                ${summary_field("Fecha de asignación", get_date_only(inspection.date_time))}
                 ${summary_field("Fecha de resultado", inspection.result_date_time)}
                 ${summary_field("Cajas inspeccionadas", inspection.boxes ? `${inspection.boxes} (${inspection.boxes_count} ${inspection.boxes_count === 1 ? "caja" : "cajas"})` : null)}
             </div>
@@ -274,12 +318,16 @@ function build_summary_html(po_id) {
     const evidence = Object.entries(get_po_evidence(po_id))
         .flatMap(([item, files]) => files.map(file => ({ item, file })));
 
+    // Con reinspecciones, indicar de qué inspección es cada foto.
+    const evidence_caption = ({ item, file }) =>
+        (EVIDENCE_LABELS[item] ?? item) + (inspections.length > 1 && file.attempt ? ` · Inspección ${file.attempt}` : "");
+
     const evidence_html = evidence.length === 0
         ? `<p class="empty">Sin registrar.</p>`
-        : `<div class="photos">${evidence.map(({ item, file }) => `
+        : `<div class="photos">${evidence.map(photo => `
                 <figure>
-                    <img src="${summary_photo_url(file)}" alt="${escape_html(EVIDENCE_LABELS[item] ?? item)}">
-                    <figcaption>${escape_html(EVIDENCE_LABELS[item] ?? item)}</figcaption>
+                    <img src="${summary_photo_url(null, photo.file.photo_path)}" alt="${escape_html(evidence_caption(photo))}">
+                    <figcaption>${escape_html(evidence_caption(photo))}</figcaption>
                 </figure>`).join("")}
            </div>`;
 
@@ -304,10 +352,11 @@ function build_summary_html(po_id) {
         .page { max-width: none; margin: 0; padding: 0; box-shadow: none; }
     }
     header { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 2px solid #142b49; padding-bottom: 8px; margin-bottom: 14px; }
+    .header_brand { display: flex; align-items: center; gap: 12px; }
+    .logo { height: 48px; width: auto; object-fit: contain; }
     .brand { font-size: 24px; font-weight: 700; }
     .brand span { color: #25a7ff; }
     .subtitle { color: #34476c; }
-    .generated { text-align: right; color: #34476c; font-size: 11px; }
     .bar { background: #3a6fb5; color: #ffffff; font-weight: 700; padding: 7px 10px; border-radius: 3px; margin: 16px 0 8px; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     .fields { display: grid; grid-template-columns: 1fr 1fr; column-gap: 24px; }
     .field { display: flex; gap: 10px; padding: 4px 0; border-bottom: 1px solid #eef2f7; }
@@ -347,11 +396,13 @@ function build_summary_html(po_id) {
 <body>
 <div class="page">
     <header>
-        <div>
-            <div class="brand">Control<span>ix</span></div>
-            <div class="subtitle">Reporte de PO</div>
+        <div class="header_brand">
+            <img class="logo" src="${summary_logo_src}" alt="Logo" onerror="this.remove()">
+            <div>
+                <div class="brand">Control<span>ix</span></div>
+                <div class="subtitle">Reporte de PO</div>
+            </div>
         </div>
-        <div class="generated">Generado: ${escape_html(get_date_time())}<br>Por: ${escape_html(generated_by)}</div>
     </header>
 
     <div class="bar">Detalles de la PO</div>
@@ -360,13 +411,14 @@ function build_summary_html(po_id) {
             ${summary_field("PO", po_number)}
             ${summary_field("Modelo / Artículo", `${quantities[2] ?? "—"} · ${quantities[3] ?? "—"}`)}
             ${summary_field("Color", quantities[4])}
-            ${summary_field("Cantidad", get_pos_quantity(po_id))}
+            ${summary_field("Cantidad", get_summary_quantity_type(po_id))}
+            ${summary_field("Cajas inspeccionadas", get_summary_boxes(inspections))}
         </div>
         <div>
             ${summary_field("Inspector", last?.inspector)}
             ${summary_field("Inspecciones", inspections.length)}
             ${summary_field("Resultado final", last?.result ?? "Sin inspección")}
-            ${summary_field("Fecha de evidencias", pos_evidence[po_id]?.evidence_at)}
+            ${summary_field("Fecha de evidencias", get_date_only(get_po_evidence_date(po_id)))}
         </div>
     </div>
 
